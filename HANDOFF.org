@@ -69,7 +69,10 @@ the runs and numbers.
   (=MAX_PARTS= 64, =MAX_VERTICES= 16,384) and =Vector::facets=. 27,088
   icons of nine public sets counted (§ CHECKS, /Vector symbols, from data
   and SVG/): 25,576 accepted, about 1% of them filling subpaths that
-  cross, which bears on § OPEN QUESTIONS 7. =Symbol= doesn't hold a
+  cross. Reviewed with the user the same day: parsing strict, a part
+  starting in the class's fill colour, a point a dot the stroke's width,
+  and crossing subpaths must draw, which narrows § OPEN QUESTIONS 7 to
+  the atlas or a feathered outline with a union. =Symbol= doesn't hold a
   =Vector= yet.
 
 ** NEXT SESSION
@@ -81,8 +84,8 @@ the runs and numbers.
   Shapes are built; next, preparation: =Symbol= holding a =Vector= in
   =Symbols= (no atlas space), the palette's reach and =blurred= for it,
   thinning at the largest size drawn, the instanced mesh. Then the § OPEN
-  QUESTIONS 7 spike (patterns, and the crossing subpaths the count found;
-  Safari's WebGL2 run by the user), the GPU, SVG output,
+  QUESTIONS 7 spike (patterns, and the crossing subpaths the count found,
+  which must draw; Safari's WebGL2 run by the user), the GPU, SVG output,
   =vector_from_svg=, the spike's look and checks.
 - *Merge* the pull request into =main= (the user's step).
 - *Tag* =v0.3.0= on =main=, its message the release notes in the pull

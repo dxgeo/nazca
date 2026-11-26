@@ -549,13 +549,25 @@ library only:
   checked once it joins a symbol. =Part::path(d)= and
   =Part::geometry(Geometry)=; =Geometry= is the =Sink=. A part starts
   filled in the class's =fill= slot, unstroked, a stroke 1 box unit wide,
-  =NonZero=, so a one-colour icon is =Part::path(d)= alone.
+  =NonZero=, so a one-colour icon is =Part::path(d)= alone, one pin in
+  every class's colour, as a mask is. Confirmed 2026-11-25 (user
+  decision). Ruled out: black, SVG's default, which draws a bare path as
+  a browser does but names no class's colour; and nothing, which makes
+  every part say how it is painted.
 - *Path data is read strictly*: an error naming the byte at the first that
   isn't path data, where an SVG viewer draws up to it. What is accepted is
   numbers, command letters and separators, written back as handed in.
-- *Geometry refuses points* (a dot is a polygon or an arc) and coordinates
-  that aren't finite, drops a ring's closing point, and keeps every other
-  vertex.
+  Confirmed 2026-11-25 (user decision), with every =d= attribute of the
+  icon sets counted (§ CHECKS) parsing. Ruled out: drawing up to the
+  error, which fails quietly for data built by code.
+- *A point is a dot*, the stroke's width across in its paint, as SVG
+  strokes a subpath of no length with round ends; so is path data's
+  =M x y Z= or =M x y h0=, and with no stroke either draws nothing.
+  Decided 2026-11-25 (user decision): a pin's white dot from data is a
+  =POINT= with a white stroke. Ruled out: refusing points, which makes an
+  embedder send a dot as a polygon of many sides. Geometry refuses
+  coordinates that aren't finite, drops a ring's closing point, and keeps
+  every other vertex.
 - *Flattening by Wang's formula*: a curve in equal steps of its parameter,
   as many as keep it within =FACET_PX= (0.1 pixels) at the size drawn. The
   count grows as the square root of the size.
@@ -563,7 +575,7 @@ library only:
   tree, and each bounds an area where the fill rule covers one side and
   not the other, an exterior or a hole. Nested subpaths running the same
   way under =NonZero= bound nothing. Subpaths that cross are an error for
-  now, naming them, until § OPEN QUESTIONS 7 settles how they fill.
+  now, naming them, until the route § OPEN QUESTIONS 7 settles fills them.
 - *The caps*: =MAX_PARTS= 64 and =MAX_VERTICES= 16,384, measured
   (§ CHECKS): the icons counted hold at most 22 parts and 1,874 vertices a
   part at 256 pixels, about 5,300 at 2,048.
@@ -713,7 +725,12 @@ Ruled out:
    fill subpaths that cross, nearly all one crossing itself, and none in
    the stroke sets; up to 9% of a set of brand logos. So earcut alone
    refuses them, a feathered outline needs a union or splitting for them,
-   and a coverage rasterizer meets them as it meets the rest.
+   and a coverage rasterizer meets them as it meets the rest. Decided
+   2026-11-25 (user decision): they must draw, so every icon
+   =vector_from_svg= accepts is a vector symbol, crossings included, and
+   the route chosen is the atlas, or a feathered outline with a union of
+   nazca's own. Ruled out: refusing them, leaving them pixel symbols
+   through =Symbol::from_svg= that blur past their size.
 8. *Markup handed in by the embedder.* Decided 2026-11-22 (user decision):
    markup only from =Symbol::from_svg=, so =Symbol= has no public markup
    field, and a symbol without the =symbols= feature is written as a PNG.
@@ -994,6 +1011,9 @@ Ruled out:
     Font Awesome's solid 62 of 2,001, regular 11 of 273, brands 57 of 609;
     mdi 14 of 7,447; Phosphor's fill 14 and regular 15 of 1,512; tabler's
     filled 12 of 1,054; heroicons' solid 7 of 324; maki 2 of 215.
+  - /Path data/: all 59,711 =d= attributes of the same files parse with
+    =Part::path=, read as an XML parser hands them over (maki's =&#xA;=
+    and =&#x9;= decoded).
   - /Rules differ/: in 110 icons (95 of heroicons' solid, which use
     =evenodd=) =NonZero= and =EvenOdd= give different fills; both are
     met exactly.

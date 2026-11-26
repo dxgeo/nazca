@@ -13,9 +13,14 @@
 //!   numbers, command letters and separators, safe to write back out as it
 //!   was handed in.
 //! - *Geometry* through a [`Sink`], in box units, through [`Geometry`] and
-//!   [`Part::geometry`]: polygons and lines fed as tiles are, so a symbol
-//!   built from an embedder's data goes through nazca's own WKB reader, its
-//!   curves already flattened. Kept with every vertex it was handed.
+//!   [`Part::geometry`]: polygons, lines and points fed as tiles are, so a
+//!   symbol built from an embedder's data goes through nazca's own WKB
+//!   reader, its curves already flattened. Kept with every vertex it was
+//!   handed.
+//!
+//! Strokes have round ends and joins, so a point, or a subpath of no length
+//! (`M x y Z`, `M x y h0`), is a dot the stroke's width across in its paint,
+//! as SVG strokes one with round ends. With no stroke it draws nothing.
 //!
 //! A part's [`Paint`] is none, a literal colour, or a slot: the class's
 //! `fill` or `line` colour, read from the palette at draw time, so one pin
@@ -82,7 +87,8 @@ pub struct Part {
     shape: Shape,
     pub fill: Paint,
     pub stroke: Paint,
-    /// The stroke's width in box units. Strokes have round ends and joins.
+    /// The stroke's width in box units. Strokes have round ends and joins,
+    /// and a point is a dot this wide.
     pub stroke_width: f32,
     /// Path data's fill rule; geometry ignores it.
     pub fill_rule: FillRule,
@@ -92,9 +98,9 @@ pub struct Part {
 pub(crate) enum Shape {
     /// Parsed path data, and the data as it was handed in.
     Path { subpaths: Vec<Subpath>, d: String },
-    /// Polygons (rings, the first the exterior) and lines, without a ring's
-    /// closing point.
-    Geometry { polygons: Vec<Vec<Vec<[f64; 2]>>>, lines: Vec<Vec<[f64; 2]>> },
+    /// Polygons (rings, the first the exterior), lines and points, without a
+    /// ring's closing point.
+    Geometry { polygons: Vec<Vec<Vec<[f64; 2]>>>, lines: Vec<Vec<[f64; 2]>>, points: Vec<[f64; 2]> },
 }
 
 /// One subpath of path data: where it starts, its segments, and whether a
@@ -127,22 +133,19 @@ impl Part {
         Ok(Part::of(Shape::Path { subpaths, d: d.to_string() }))
     }
 
-    /// A part from the geometry fed to `geometry`. An error for a point,
-    /// which a symbol can't draw (a dot is a polygon or an arc), a coordinate
-    /// that isn't finite, or more than [`MAX_VERTICES`] vertices.
+    /// A part from the geometry fed to `geometry`. An error for a coordinate
+    /// that isn't finite, or more than [`MAX_VERTICES`] vertices, a point
+    /// counted as one.
     pub fn geometry(geometry: Geometry) -> Result<Part, String> {
         let Geometry { polygons, lines, points, finite, .. } = geometry;
-        if points > 0 {
-            return Err(format!("geometry with {points} points, which a symbol can't draw: a dot is a polygon"));
-        }
         if !finite {
             return Err("geometry with a coordinate that isn't finite".into());
         }
-        let n: usize = polygons.iter().flatten().chain(&lines).map(Vec::len).sum();
+        let n = polygons.iter().flatten().chain(&lines).map(Vec::len).sum::<usize>() + points.len();
         if n > MAX_VERTICES {
             return Err(format!("geometry of {n} vertices, past a part's {MAX_VERTICES}"));
         }
-        Ok(Part::of(Shape::Geometry { polygons, lines }))
+        Ok(Part::of(Shape::Geometry { polygons, lines, points }))
     }
 
     fn of(shape: Shape) -> Part {
@@ -157,7 +160,8 @@ impl Part {
         }
     }
 
-    /// Its subpaths or rings and lines as polylines, curves flattened to
+    /// Its subpaths, or rings, lines and points, as polylines (a point, or a
+    /// subpath of no length, as one point), curves flattened to
     /// `tolerance` box units, and its fill as polygons of them. An error for
     /// more than [`MAX_VERTICES`] vertices, or path data whose fill can't be
     /// split into polygons (§ OPEN QUESTIONS 7).
@@ -177,7 +181,7 @@ impl Part {
                 }
                 Ok(flat)
             }
-            Shape::Geometry { polygons, lines } => {
+            Shape::Geometry { polygons, lines, points } => {
                 let mut flat = Flat::default();
                 for polygon in polygons {
                     flat.polygons.push((flat.paths.len()..flat.paths.len() + polygon.len()).collect());
@@ -186,6 +190,8 @@ impl Part {
                 }
                 flat.paths.extend(lines.iter().cloned());
                 flat.closed.extend(lines.iter().map(|_| false));
+                flat.paths.extend(points.iter().map(|&p| vec![p]));
+                flat.closed.extend(points.iter().map(|_| false));
                 Ok(flat)
             }
         }
@@ -292,7 +298,7 @@ impl Vector {
         };
         (self.parts.iter().enumerate())
             .filter(|(_, part)| match &part.shape {
-                Shape::Geometry { polygons, lines } => {
+                Shape::Geometry { polygons, lines, .. } => {
                     polygons.iter().flatten().any(|r| r.len() >= 3 && faceted(r, true)) || lines.iter().any(|l| faceted(l, false))
                 }
                 Shape::Path { .. } => false,
@@ -306,7 +312,7 @@ impl Vector {
 /// polygon's first ring is its exterior and later ones its holes; a ring's
 /// closing point, if it repeats the first, is dropped. A ring of fewer than
 /// three points is dropped, and its polygon with it if it is the exterior,
-/// and a line of fewer than two.
+/// and a line of fewer than two. A point is a dot (§ the module docs).
 #[derive(Debug, Clone, Default)]
 pub struct Geometry {
     polygons: Vec<Vec<Vec<[f64; 2]>>>,
@@ -314,7 +320,7 @@ pub struct Geometry {
     run: Vec<[f64; 2]>,
     /// Whether the polygon being fed has lost its exterior.
     lost: bool,
-    points: usize,
+    points: Vec<[f64; 2]>,
     finite: bool,
 }
 
@@ -325,8 +331,9 @@ impl Geometry {
 }
 
 impl Sink for Geometry {
-    fn point(&mut self, _: [f64; 2]) {
-        self.points += 1;
+    fn point(&mut self, xy: [f64; 2]) {
+        self.finite &= xy.iter().all(|v| v.is_finite());
+        self.points.push(xy);
     }
 
     fn points(&mut self, xy: &[[f64; 2]]) {
@@ -473,7 +480,8 @@ pub(crate) fn parse(d: &str) -> Result<Vec<Subpath>, String> {
             }
         }
     }
-    out.retain(|s| !s.segs.is_empty());
+    // A moveto alone draws nothing; closed, it is a dot.
+    out.retain(|s| !s.segs.is_empty() || s.closed);
     Ok(out)
 }
 
@@ -849,8 +857,11 @@ mod tests {
         // there too.
         assert_eq!(p[1].start, [0.0, 0.0]);
         assert_eq!(p[3].start, [11.0, 11.0]);
-        // A moveto alone draws nothing.
+        // A moveto alone draws nothing; closed, or to where it is, it is a
+        // dot.
         assert!(parse("M1 1 M2 2").unwrap().is_empty());
+        let dots: Vec<_> = ["M1 1 Z", "M1 1 h0"].iter().map(|d| Part::path(d).unwrap().flatten(0.1).unwrap().paths).collect();
+        assert_eq!(dots, [vec![vec![[1.0, 1.0]]], vec![vec![[1.0, 1.0], [1.0, 1.0]]]]);
     }
 
     #[test]
@@ -987,6 +998,14 @@ mod tests {
         b
     }
 
+    fn wkb_point(p: [f64; 2]) -> Vec<u8> {
+        let mut b = vec![1];
+        b.extend(1u32.to_le_bytes());
+        b.extend(p[0].to_le_bytes());
+        b.extend(p[1].to_le_bytes());
+        b
+    }
+
     fn disc(cx: f64, cy: f64, r: f64, n: usize) -> Vec<[f64; 2]> {
         (0..n).map(|i| (i as f64 * 2.0 * PI / n as f64).sin_cos()).map(|(s, c)| [cx + r * c, cy + r * s]).collect()
     }
@@ -1000,30 +1019,34 @@ mod tests {
         g.begin_line();
         g.points(&[[0.0, 0.0], [24.0, 24.0]]);
         g.end_line();
+        crate::wkb::read(&wkb_point([12.0, 9.0]), &mut g).unwrap();
         let part = Part::geometry(g).unwrap();
         assert_eq!(part.path_data(), None);
         let flat = part.flatten(0.1).unwrap();
-        // The closing point dropped, every other vertex kept.
-        assert_eq!(flat.paths.iter().map(Vec::len).collect::<Vec<_>>(), [64, 32, 2]);
-        assert_eq!(flat.closed, [true, true, false]);
+        // The closing point dropped, every other vertex kept, and the point
+        // a dot.
+        assert_eq!(flat.paths.iter().map(Vec::len).collect::<Vec<_>>(), [64, 32, 2, 1]);
+        assert_eq!(flat.paths[3], [[12.0, 9.0]]);
+        assert_eq!(flat.closed, [true, true, false, false]);
         assert_eq!(flat.polygons, [vec![0, 1]]);
     }
 
     #[test]
     fn geometry_a_symbol_cant_draw_is_refused() {
         let mut g = Geometry::new();
-        g.point([1.0, 1.0]);
-        assert!(Part::geometry(g).unwrap_err().contains("1 points"));
-        let mut g = Geometry::new();
         g.begin_line();
         g.points(&[[0.0, 0.0], [f64::NAN, 1.0]]);
         g.end_line();
         assert!(Part::geometry(g).unwrap_err().contains("finite"));
         let mut g = Geometry::new();
+        g.point([f64::INFINITY, 1.0]);
+        assert!(Part::geometry(g).unwrap_err().contains("finite"));
+        let mut g = Geometry::new();
         g.begin_line();
-        g.points(&vec![[0.0, 0.0]; MAX_VERTICES + 1]);
+        g.points(&vec![[0.0, 0.0]; MAX_VERTICES]);
         g.end_line();
-        assert!(Part::geometry(g).unwrap_err().contains("16384"));
+        g.point([0.0, 0.0]);
+        assert!(Part::geometry(g).unwrap_err().contains("16385 vertices, past a part's 16384"));
         // An exterior too small to be one takes its holes with it.
         let mut g = Geometry::new();
         crate::wkb::read(&wkb_polygon(&[&[[0.0, 0.0], [1.0, 1.0]], &disc(0.0, 0.0, 1.0, 8)]), &mut g).unwrap();
