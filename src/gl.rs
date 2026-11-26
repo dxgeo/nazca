@@ -1348,7 +1348,7 @@ impl Renderer {
         let mut phases = [0.0; 2 * CLASSES];
         for &(class, pattern) in &palette.patterns {
             let size = self.symbols.sizes.get(pattern.symbol.0 as usize).copied().unwrap_or_default();
-            if let Some(cell) = pattern.cell(size) {
+            if let Some(cell) = pattern.cell(size.map(f64::from)) {
                 let [x, y] = pattern_phase(camera, cell);
                 phases[2 * class as usize..][..2].copy_from_slice(&[x as f32, y as f32]);
             }
@@ -1651,12 +1651,14 @@ fn patterns(palette: &Palette) -> Vec<(u8, Pattern)> {
 /// The symbol table's rows and texels: id `n` at column `2 * (n % 256)` of
 /// row `n / 256`, as (x, y, width, height) in atlas pixels, then (anchor x,
 /// anchor y, 1 for a mask or 0 for colour, 0). An id not held is all zeros,
-/// so has no width. As many rows as the highest id held needs, and at least
-/// one.
+/// so has no width, and so is a vector symbol's, which has no image in the
+/// atlas: the GPU doesn't draw vector symbols yet (plans/custom-symbols.org
+/// § STEPS 7). As many rows as the highest id held needs, and at least one.
 fn symbol_table_texels(symbols: &Symbols) -> (usize, Vec<u8>) {
     let rows = symbols.iter().last().map_or(1, |(id, _, _)| id.0 as usize / SYMBOL_ROW + 1);
     let mut texels = vec![0.0f32; rows * SYMBOL_ROW * 8];
     for (id, symbol, r) in symbols.iter() {
+        let Some(r) = r else { continue };
         let mask = (symbol.kind == Kind::Mask) as u8 as f32;
         let at = id.0 as usize * 8;
         texels[at..at + 8].copy_from_slice(&[r.x as f32, r.y as f32, r.width as f32, r.height as f32, symbol.anchor[0], symbol.anchor[1], mask, 0.0]);

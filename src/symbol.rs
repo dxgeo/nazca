@@ -23,8 +23,13 @@
 //!   that reads masks by luminance as in one that reads `mask-type: alpha`.
 //!   A colour symbol's is black, a browser's default.
 //!
-//! [`Symbols`] holds them by [`SymbolId`] and packs them into one atlas, in
-//! shelves:
+//! A vector symbol ([`Symbol::from_vector`], [`vector`]) is shapes rather
+//! than pixels, so it stays sharp at any size; it is held under the same ids
+//! and takes no atlas space. Like a pixel symbol within its image, it draws
+//! within its box.
+//!
+//! [`Symbols`] holds them by [`SymbolId`] and packs the pixel symbols into
+//! one atlas, in shelves:
 //!
 //! - *Each image has 4 transparent pixels of padding, and each slot starts
 //!   on a multiple of 4*, so a GPU's mipmaps up to level 2 (an aligned 4 x 4
@@ -73,23 +78,33 @@ pub enum Kind {
     /// Only its alpha is used, tinted by the class's `fill`: one hatch or one
     /// pin serves every colour a palette gives it.
     Mask,
+    /// Shapes, each in its own paint ([`Paint`]). A symbol made by
+    /// [`Symbol::from_vector`] has this kind and no other.
+    Vector,
 }
 
-/// An image a style draws: RGBA8, straight alpha, rows top first.
+/// An image a style draws: RGBA8, straight alpha, rows top first; or a
+/// vector symbol's shapes.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Symbol {
-    width: u32,
-    height: u32,
-    pixels: Vec<u8>,
+    body: Body,
     /// Image pixels per drawn pixel, in the pixels widths are in: 2 for an
-    /// icon rasterized at a device pixel ratio of 2.
+    /// icon rasterized at a device pixel ratio of 2. A vector symbol has
+    /// none, and ignores it.
     pub scale: f32,
-    /// The point of the image that sits on the feature, as fractions of its
-    /// width and height from its top left. The centre by default.
+    /// The point of the image, or of a vector symbol's box, that sits on the
+    /// feature, as fractions of its width and height from its top left. The
+    /// centre by default.
     pub anchor: [f32; 2],
     pub kind: Kind,
     markup: Option<Markup>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Body {
+    Pixels { width: u32, height: u32, pixels: Vec<u8> },
+    Vector(Vector),
 }
 
 /// `usvg`'s rewrite of the markup a symbol was rasterized from, and its
@@ -108,7 +123,13 @@ impl Symbol {
         if width == 0 || height == 0 || pixels.len() as u64 != width as u64 * height as u64 * 4 {
             return None;
         }
-        Some(Symbol { width, height, pixels, scale: 1.0, anchor: [0.5, 0.5], kind: Kind::Colour, markup: None })
+        Some(Symbol { body: Body::Pixels { width, height, pixels }, scale: 1.0, anchor: [0.5, 0.5], kind: Kind::Colour, markup: None })
+    }
+
+    /// A vector symbol, of kind [`Kind::Vector`], anchored at its box's
+    /// centre.
+    pub fn from_vector(vector: Vector) -> Symbol {
+        Symbol { body: Body::Vector(vector), scale: 1.0, anchor: [0.5, 0.5], kind: Kind::Vector, markup: None }
     }
 
     /// A symbol rasterized from SVG `markup`, its longest side `size` drawn
@@ -146,26 +167,60 @@ impl Symbol {
         let mut write = usvg::WriteOptions { indent: usvg::Indent::None, attributes_indent: usvg::Indent::None, ..Default::default() };
         write.id_prefix = Some(format!("s{:016x}-", fnv1a(tree.to_string(&write).as_bytes())));
         let svg = tree.to_string(&write).trim_end().to_string();
-        Ok(Symbol { width: pw, height: ph, pixels: pixels.collect(), scale, anchor: [0.5, 0.5], kind, markup: Some(Markup { svg, size: [w, h] }) })
+        let body = Body::Pixels { width: pw, height: ph, pixels: pixels.collect() };
+        Ok(Symbol { body, scale, anchor: [0.5, 0.5], kind, markup: Some(Markup { svg, size: [w, h] }) })
     }
 
+    /// Its image's width in pixels; 0 for a vector symbol.
     pub fn width(&self) -> u32 {
-        self.width
+        self.size()[0]
     }
 
+    /// Its image's height in pixels; 0 for a vector symbol.
     pub fn height(&self) -> u32 {
-        self.height
+        self.size()[1]
     }
 
-    /// The pixels as handed in.
+    fn size(&self) -> [u32; 2] {
+        match &self.body {
+            Body::Pixels { width, height, .. } => [*width, *height],
+            Body::Vector(_) => [0, 0],
+        }
+    }
+
+    /// The pixels as handed in; none for a vector symbol.
     pub fn pixels(&self) -> &[u8] {
-        &self.pixels
+        match &self.body {
+            Body::Pixels { pixels, .. } => pixels,
+            Body::Vector(_) => &[],
+        }
+    }
+
+    /// A vector symbol's shapes.
+    pub fn vector(&self) -> Option<&Vector> {
+        match &self.body {
+            Body::Vector(v) => Some(v),
+            Body::Pixels { .. } => None,
+        }
+    }
+
+    /// Its image's width and height in pixels, or a vector symbol's box's in
+    /// box units: what its aspect and anchor are measured in.
+    pub(crate) fn extent(&self) -> [f64; 2] {
+        match &self.body {
+            Body::Pixels { width, height, .. } => [*width as f64, *height as f64],
+            Body::Vector(v) => [v.view_box()[2], v.view_box()[3]],
+        }
     }
 
     /// The largest size it is drawn at without blurring, in drawn pixels:
-    /// its longest side divided by its scale.
+    /// its longest side divided by its scale, or without limit for a vector
+    /// symbol.
     pub fn sharp_px(&self) -> f32 {
-        self.width.max(self.height) as f32 / self.scale
+        match &self.body {
+            Body::Pixels { width, height, .. } => *width.max(height) as f32 / self.scale,
+            Body::Vector(_) => f32::INFINITY,
+        }
     }
 
     /// The markup it was rasterized from, for the SVG writer: only one built
@@ -191,10 +246,12 @@ pub struct Rect {
     pub height: u32,
 }
 
-/// Symbols by id, packed into one premultiplied RGBA8 atlas.
+/// Symbols by id, the pixel symbols packed into one premultiplied RGBA8
+/// atlas.
 #[derive(Debug, Clone)]
 pub struct Symbols {
-    entries: BTreeMap<u16, (Symbol, Rect)>,
+    /// Each symbol and, for a pixel symbol, where it lies in the atlas.
+    entries: BTreeMap<u16, (Symbol, Option<Rect>)>,
     /// The next id to give, up to 65,536 when none are left.
     next: u32,
     side: u32,
@@ -222,21 +279,31 @@ impl Symbols {
     }
 
     /// Adds `symbol` and returns its id, repacking the atlas (and growing
-    /// it, up to [`ATLAS_MAX`]) if there is no room. An error, with nothing
-    /// changed, for a scale that isn't positive, an anchor that isn't finite,
-    /// an image that can't fit the largest atlas with the symbols already
-    /// held, or no ids left.
+    /// it, up to [`ATLAS_MAX`]) if there is no room for a pixel symbol. An
+    /// error, with nothing changed, for a scale that isn't positive, an
+    /// anchor that isn't finite, a kind that isn't [`Kind::Vector`] for a
+    /// vector symbol or is for a pixel one, an image that can't fit the
+    /// largest atlas with the symbols already held, or no ids left.
     pub fn add(&mut self, symbol: Symbol) -> Result<SymbolId, String> {
-        let (w, h) = (symbol.width, symbol.height);
+        let [w, h] = symbol.size();
+        let what = if symbol.vector().is_some() { "a vector symbol".to_string() } else { format!("a symbol of {w} x {h} pixels") };
         if !(symbol.scale.is_finite() && symbol.scale > 0.0) {
-            return Err(format!("a symbol of {w} x {h} pixels has scale {}, not a positive number", symbol.scale));
+            return Err(format!("{what} has scale {}, not a positive number", symbol.scale));
         }
         if !symbol.anchor.iter().all(|a| a.is_finite()) {
-            return Err(format!("a symbol of {w} x {h} pixels has anchor {:?}, not finite", symbol.anchor));
+            return Err(format!("{what} has anchor {:?}, not finite", symbol.anchor));
+        }
+        if (symbol.kind == Kind::Vector) != symbol.vector().is_some() {
+            return Err(format!("{what} has kind {:?}: Kind::Vector is a vector symbol's, and only its", symbol.kind));
         }
         let Ok(id) = u16::try_from(self.next) else {
             return Err("no symbol ids left: a Symbols gives 65,536, and never one twice".into());
         };
+        if symbol.vector().is_some() {
+            self.entries.insert(id, (symbol, None));
+            self.next += 1;
+            return Ok(SymbolId(id));
+        }
         let (sw, sh) = slot(w, h);
         if sw > ATLAS_MAX || sh > ATLAS_MAX {
             return Err(format!("a symbol of {w} x {h} pixels can't fit an atlas of {ATLAS_MAX} x {ATLAS_MAX}"));
@@ -244,7 +311,8 @@ impl Symbols {
         let rect = match place(&mut self.shelves, self.side, w, h) {
             Some(rect) => rect,
             None => {
-                let mut all: Vec<(u16, u32, u32)> = self.entries.iter().map(|(&id, (s, _))| (id, s.width, s.height)).collect();
+                let pixel = self.entries.iter().filter(|(_, (s, _))| s.vector().is_none());
+                let mut all: Vec<(u16, u32, u32)> = pixel.map(|(&id, (s, _))| (id, s.size()[0], s.size()[1])).collect();
                 all.push((id, w, h));
                 let Some((side, shelves, rects)) = pack(&all) else {
                     return Err(format!("a symbol of {w} x {h} pixels can't fit an atlas of {ATLAS_MAX} x {ATLAS_MAX} with the {} symbols held", self.entries.len()));
@@ -252,15 +320,17 @@ impl Symbols {
                 self.side = side;
                 self.shelves = shelves;
                 self.atlas = vec![0; (side * side * 4) as usize];
-                for (&id, entry) in self.entries.iter_mut() {
-                    entry.1 = rects[&id];
-                    blit(&mut self.atlas, side, &entry.0, entry.1);
+                for (id, entry) in self.entries.iter_mut() {
+                    if let Some(&rect) = rects.get(id) {
+                        entry.1 = Some(rect);
+                        blit(&mut self.atlas, side, &entry.0, rect);
+                    }
                 }
                 rects[&id]
             }
         };
         blit(&mut self.atlas, self.side, &symbol, rect);
-        self.entries.insert(id, (symbol, rect));
+        self.entries.insert(id, (symbol, Some(rect)));
         self.next += 1;
         Ok(SymbolId(id))
     }
@@ -269,8 +339,11 @@ impl Symbols {
     /// next repack; its id is not given again.
     pub fn remove(&mut self, id: SymbolId) -> Option<Symbol> {
         let (symbol, rect) = self.entries.remove(&id.0)?;
-        let blank = Symbol { pixels: vec![0; symbol.pixels.len()], ..symbol.clone() };
-        blit(&mut self.atlas, self.side, &blank, rect);
+        if let Some(rect) = rect {
+            let [width, height] = symbol.size();
+            let blank = Symbol { body: Body::Pixels { width, height, pixels: vec![0; symbol.pixels().len()] }, ..symbol.clone() };
+            blit(&mut self.atlas, self.side, &blank, rect);
+        }
         Some(symbol)
     }
 
@@ -278,13 +351,15 @@ impl Symbols {
         self.entries.get(&id.0).map(|e| &e.0)
     }
 
-    /// Where `id`'s image lies in the atlas.
+    /// Where `id`'s image lies in the atlas: `None` for a vector symbol,
+    /// which has none.
     pub fn rect(&self, id: SymbolId) -> Option<Rect> {
-        self.entries.get(&id.0).map(|e| e.1)
+        self.entries.get(&id.0).and_then(|e| e.1)
     }
 
-    /// The symbols held, in id order.
-    pub fn iter(&self) -> impl Iterator<Item = (SymbolId, &Symbol, Rect)> {
+    /// The symbols held, in id order, each with where its image lies in the
+    /// atlas, or `None` for a vector symbol.
+    pub fn iter(&self) -> impl Iterator<Item = (SymbolId, &Symbol, Option<Rect>)> {
         self.entries.iter().map(|(&id, (s, r))| (SymbolId(id), s, *r))
     }
 
@@ -361,8 +436,9 @@ fn pack(images: &[(u16, u32, u32)]) -> Option<(u32, Vec<Shelf>, BTreeMap<u16, Re
 /// Writes `symbol`'s pixels into `rect` of the atlas, premultiplied.
 fn blit(atlas: &mut [u8], side: u32, symbol: &Symbol, rect: Rect) {
     let premultiply = |c: u8, a: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
-    for row in 0..symbol.height {
-        let src = &symbol.pixels[(row * symbol.width * 4) as usize..][..(symbol.width * 4) as usize];
+    let [width, height] = symbol.size();
+    for row in 0..height {
+        let src = &symbol.pixels()[(row * width * 4) as usize..][..(width * 4) as usize];
         let start = (((rect.y + row) * side + rect.x) * 4) as usize;
         let dst = &mut atlas[start..][..src.len()];
         for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
@@ -386,7 +462,7 @@ mod tests {
     }
 
     fn check_layout(s: &Symbols) {
-        let slots: Vec<_> = s.iter().map(|(_, _, r)| slot_of(r)).collect();
+        let slots: Vec<_> = s.iter().filter_map(|(_, _, r)| r.map(slot_of)).collect();
         for &(x, y, w, h) in &slots {
             assert_eq!((x % PADDING, y % PADDING, w % PADDING, h % PADDING), (0, 0, 0, 0));
             assert!(x + w <= s.atlas_side() && y + h <= s.atlas_side());
@@ -544,6 +620,39 @@ mod tests {
         let thin = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="1"/>"#;
         let s = Symbol::from_svg(thin, 10.0, 1.0, Kind::Colour).unwrap();
         assert_eq!((s.width(), s.height()), (10, 1));
+    }
+
+    #[test]
+    fn vector_symbols_share_the_ids_and_take_no_atlas_space() {
+        let vector = || {
+            let v = Vector::new([0.0, 0.0, 24.0, 12.0], vec![Part::path("M0 0 H24 V12 Z").unwrap()]).unwrap();
+            Symbol::from_vector(v)
+        };
+        let mut s = Symbols::new();
+        let a = s.add(image(5, 5, [255; 4])).unwrap();
+        let v = s.add(vector()).unwrap();
+        let b = s.add(image(5, 5, [255; 4])).unwrap();
+        assert_eq!((a, v, b), (SymbolId(0), SymbolId(1), SymbolId(2)));
+        assert_eq!(s.rect(v), None);
+        assert_eq!(s.iter().map(|(_, _, r)| r.is_some()).collect::<Vec<_>>(), [true, false, true]);
+        let held = s.get(v).unwrap();
+        assert_eq!((held.kind, held.width(), held.pixels().len(), held.sharp_px()), (Kind::Vector, 0, 0, f32::INFINITY));
+        assert_eq!(held.extent(), [24.0, 12.0]);
+        // A repack moves the pixel symbols and leaves the vector one be.
+        for _ in 0..30 {
+            s.add(image(20, 20, [255; 4])).unwrap();
+        }
+        assert!(s.atlas_side() > ATLAS_MIN);
+        check_layout(&s);
+        assert_eq!(s.rect(v), None);
+        assert!(s.remove(v).unwrap().vector().is_some());
+        // Kind::Vector is a vector symbol's, and only its.
+        let mut wrong = vector();
+        wrong.kind = Kind::Mask;
+        assert!(s.add(wrong).unwrap_err().contains("Kind::Vector"));
+        let mut wrong = image(1, 1, [0; 4]);
+        wrong.kind = Kind::Vector;
+        assert!(s.add(wrong).unwrap_err().contains("1 x 1 pixels"));
     }
 
     #[test]

@@ -200,8 +200,10 @@ impl SvgWriter {
             let fill = match style.pattern {
                 None => paint(style.fill),
                 Some(pattern) => {
-                    let Some(symbol) = self.symbols.get(&pattern.symbol.0) else { continue };
-                    let Some(cell) = pattern.cell([symbol.width(), symbol.height()]) else { continue };
+                    // Vector symbols aren't written yet (plans/custom-symbols.org
+                    // § STEPS 7).
+                    let Some(symbol) = self.symbols.get(&pattern.symbol.0).filter(|s| s.vector().is_none()) else { continue };
+                    let Some(cell) = pattern.cell(symbol.extent()) else { continue };
                     let id = format!("pat{layer}-{class}");
                     if !self.patterns.contains_key(&id) {
                         self.used.insert(pattern.symbol.0);
@@ -313,7 +315,7 @@ impl SvgWriter {
                 let _ = writeln!(self.points, r#"<circle class="{name}" cx="{}" cy="{}" r="{}"/>"#, num(x), num(y), num(style.point_size as f64 / 2.0));
                 continue;
             };
-            let Some(symbol) = self.symbols.get(&marker.symbol.0) else { continue };
+            let Some(symbol) = self.symbols.get(&marker.symbol.0).filter(|s| s.vector().is_none()) else { continue };
             let id = marker.symbol.0;
             self.used.insert(id);
             let (w, h) = (symbol.width(), symbol.height());

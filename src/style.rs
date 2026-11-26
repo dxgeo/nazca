@@ -134,9 +134,9 @@ impl Pattern {
 
     /// One repeat's width and height in pixels for a symbol of `size`, or
     /// `None` where it draws nothing.
-    pub(crate) fn cell(&self, size: [u32; 2]) -> Option<[f64; 2]> {
+    pub(crate) fn cell(&self, size: [f64; 2]) -> Option<[f64; 2]> {
         let longest = size[0].max(size[1]);
-        (self.repeat > 0.0 && self.repeat.is_finite() && longest > 0).then(|| size.map(|v| v as f64 * self.repeat as f64 / longest as f64))
+        (self.repeat > 0.0 && self.repeat.is_finite() && longest > 0.0).then(|| size.map(|v| v * self.repeat as f64 / longest))
     }
 }
 
@@ -231,7 +231,7 @@ fn marker_reach(symbol: &crate::Symbol, m: Marker, size: f32) -> f64 {
     if size <= 0.0 {
         return 0.0;
     }
-    let (w, h) = (symbol.width() as f64, symbol.height() as f64);
+    let [w, h] = symbol.extent();
     let scale = size as f64 / w.max(h);
     let [ax, ay] = symbol.anchor.map(|a| a as f64);
     let xs = [-ax * w * scale, (1.0 - ax) * w * scale];
@@ -358,9 +358,9 @@ mod tests {
     fn a_pattern_repeats_its_box_from_the_map_origin() {
         let mut symbols = Symbols::new();
         let wide = symbols.add(crate::Symbol::new(20, 10, vec![0; 800]).unwrap()).unwrap();
-        assert_eq!(Pattern::new(wide, 30.0).cell([20, 10]), Some([30.0, 15.0]));
+        assert_eq!(Pattern::new(wide, 30.0).cell([20.0, 10.0]), Some([30.0, 15.0]));
         for repeat in [0.0, -4.0, f32::NAN, f32::INFINITY] {
-            assert_eq!(Pattern::new(wide, repeat).cell([20, 10]), None);
+            assert_eq!(Pattern::new(wide, repeat).cell([20.0, 10.0]), None);
         }
         // Far east and south at street level: 2 x 10^8 pixels from the
         // origin, reduced to its place in a repeat of 30 by 15 exactly.
@@ -392,6 +392,10 @@ mod tests {
         let mut pin = crate::Symbol::new(10, 20, vec![0; 800]).unwrap();
         pin.anchor = [0.5, 1.0];
         let pin = symbols.add(pin).unwrap();
+        let shape = crate::symbol::Part::path("M5 20 L0 0 H10 Z").unwrap();
+        let mut vector = crate::Symbol::from_vector(crate::symbol::Vector::new([0.0, 0.0, 10.0, 20.0], vec![shape]).unwrap());
+        vector.anchor = [0.5, 1.0];
+        let vector = symbols.add(vector).unwrap();
         let reach = |id, align, rotation, size| {
             let marker = Marker { align, rotation, ..Marker::new(id) };
             marker_reach(symbols.get(id).unwrap(), marker, size)
@@ -407,6 +411,11 @@ mod tests {
         assert!(close(reach(pin, Align::Map, 0.0, 20.0), 20.0));
         assert!(close(reach(pin, Align::Screen, 0.0, 20.0), 425f64.sqrt()));
         assert_eq!(reach(pin, Align::Map, 0.0, 0.0), 0.0);
+        // A vector pin is measured by its box, and never blurs.
+        assert!(close(reach(vector, Align::Screen, 0.0, 20.0), 425f64.sqrt()));
+        let mut p = Palette::new();
+        p.set(1, Style { point_size: 1e6, marker: Some(Marker::new(vector)), ..Style::default() });
+        assert!(p.blurred(&symbols).is_empty());
     }
 
     #[test]

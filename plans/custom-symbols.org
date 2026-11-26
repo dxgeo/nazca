@@ -579,9 +579,17 @@ library only:
 - *The caps*: =MAX_PARTS= 64 and =MAX_VERTICES= 16,384, measured
   (§ CHECKS): the icons counted hold at most 22 parts and 1,874 vertices a
   part at 256 pixels, about 5,300 at 2,048.
-- =Vector::facets(size_px)= as written above. =Symbol= doesn't hold a
-  =Vector= yet: =Symbols=, the palette's reach and the SVG writer take one
-  in preparation, the next part.
+- =Vector::facets(size_px)= as written above.
+- *=Symbol::from_vector(Vector)=*, built 2026-11-25, of a third kind,
+  =Kind::Vector=, as written above; =Symbols::add= refuses that kind on a
+  pixel symbol and any other on a vector one, so the two can't disagree.
+  It takes an id from the same count, no atlas space (=Symbols::rect= and
+  =Symbols::iter='s rectangle are =None=), and is untouched by a repack.
+  Its =width=, =height= and =pixels= are 0 and empty, its =sharp_px=
+  without limit, so =Palette::blurred= never names it, and
+  =Palette::check_reach= measures it by its box. It draws within its box,
+  as a pixel symbol does within its image and SVG's =<symbol>= does. The
+  GPU and the SVG writer draw nothing for it yet.
 
 *** SVG output
 - *=SvgWriter::symbols(&Symbols)=* before the layers that use them. Each
