@@ -27,8 +27,9 @@ its markup in SVG output, is built (2026-11-24) and checked natively, in
 without markup are byte-identical to step 4's. Step 6, the README and
 0.3.0, is written (2026-11-25). Step 7, vector symbols, is in 0.3.0 too,
 decided 2026-11-25 (user decision): the pull request into =main= waits for
-it, and step 6's README and release notes gain it. It waits on § OPEN
-QUESTIONS 7. § STEPS builds one kind of
+it, and step 6's README and release notes gain it. Its first part, shapes,
+is built (2026-11-25): =symbol::vector=, and the icon sets counted
+(§ CHECKS). The GPU part waits on § OPEN QUESTIONS 7. § STEPS builds one kind of
 symbol at a time. Markers, dashes and pattern fills are three parts that
 share an atlas and a palette layout, so each can be built once the shared
 step is in.
@@ -541,6 +542,35 @@ past the size it was drawn at, or is built from data. Decided 2026-11-25
   the default build. Ruled out: path data only, which makes an embedder
   extract it from icon files itself.
 
+Built 2026-11-25, step 7's first part, as =symbol::vector=, standard
+library only:
+- *=Vector::new(view_box, parts)=*, checking the box, the part count and
+  each part's stroke width and colours, so a part's public fields are
+  checked once it joins a symbol. =Part::path(d)= and
+  =Part::geometry(Geometry)=; =Geometry= is the =Sink=. A part starts
+  filled in the class's =fill= slot, unstroked, a stroke 1 box unit wide,
+  =NonZero=, so a one-colour icon is =Part::path(d)= alone.
+- *Path data is read strictly*: an error naming the byte at the first that
+  isn't path data, where an SVG viewer draws up to it. What is accepted is
+  numbers, command letters and separators, written back as handed in.
+- *Geometry refuses points* (a dot is a polygon or an arc) and coordinates
+  that aren't finite, drops a ring's closing point, and keeps every other
+  vertex.
+- *Flattening by Wang's formula*: a curve in equal steps of its parameter,
+  as many as keep it within =FACET_PX= (0.1 pixels) at the size drawn. The
+  count grows as the square root of the size.
+- *A fill's polygons from nesting*: subpaths that don't cross nest as a
+  tree, and each bounds an area where the fill rule covers one side and
+  not the other, an exterior or a hole. Nested subpaths running the same
+  way under =NonZero= bound nothing. Subpaths that cross are an error for
+  now, naming them, until § OPEN QUESTIONS 7 settles how they fill.
+- *The caps*: =MAX_PARTS= 64 and =MAX_VERTICES= 16,384, measured
+  (§ CHECKS): the icons counted hold at most 22 parts and 1,874 vertices a
+  part at 256 pixels, about 5,300 at 2,048.
+- =Vector::facets(size_px)= as written above. =Symbol= doesn't hold a
+  =Vector= yet: =Symbols=, the palette's reach and the SVG writer take one
+  in preparation, the next part.
+
 *** SVG output
 - *=SvgWriter::symbols(&Symbols)=* before the layers that use them. Each
   symbol used is written once, in =<defs>=, filling the box of its pixels,
@@ -679,8 +709,11 @@ Ruled out:
    serves subpaths that nest, while subpaths that overlap and rely on
    =nonzero= to merge need splitting, or a union where they are
    translucent or hold holes. A coverage rasterizer meets both rules
-   exactly. How often icons overlap their subpaths is counted in step 7's
-   first part, against public icon sets.
+   exactly. Counted 2026-11-25 (§ CHECKS): about 1% of the icons accepted
+   fill subpaths that cross, nearly all one crossing itself, and none in
+   the stroke sets; up to 9% of a set of brand logos. So earcut alone
+   refuses them, a feathered outline needs a union or splitting for them,
+   and a coverage rasterizer meets them as it meets the rest.
 8. *Markup handed in by the embedder.* Decided 2026-11-22 (user decision):
    markup only from =Symbol::from_svg=, so =Symbol= has no public markup
    field, and a symbol without the =symbols= feature is written as a PNG.
@@ -938,9 +971,35 @@ Ruled out:
   outside every tile drawn, whose marker reaches onto the page, is lost at
   the page's edge.
 - *Vector symbols, from data and SVG* (step 7, 2026-11-25): before the
-  GPU part, how many icons in the nine public sets counted for § OPEN
-  QUESTIONS 1 overlap their subpaths, and how many =vector_from_svg=
-  accepts. A pattern built from data over a fill, seamless across tiles at
+  GPU part, how many icons in nine public sets overlap their subpaths,
+  and how many =vector_from_svg= accepts. Counted 2026-11-25 by the
+  ignored test =symbol::vector::tests::icon_sets= (=NAZCA_ICONS= names the
+  directories), each icon read by =usvg= and its paths flattened at 256
+  pixels: 27,088 icons in 15 styles of lucide-static 1.80.0, @tabler/icons
+  3.53.0 (outline, filled), heroicons 2.2.0 (24 outline, 24 solid),
+  bootstrap-icons 1.13.2, @mdi/svg 7.4.47, @mapbox/maki 8.2.0,
+  feather-icons 4.29.2, @fortawesome/fontawesome-free 7.3.1 (solid,
+  regular, brands) and @phosphor-icons/core 2.1.1 (regular, fill,
+  duotone).
+  - /Accepted/, holding only paths with solid fills and round strokes:
+    25,576. Refused: 1,510 of Phosphor's duotone, for a group's opacity
+    (the duotone layer); one of tabler's outline, the same; one of
+    heroicons' outline, a stroke not round.
+  - /Crossing/, of those accepted: 247 fill a subpath crossing itself and
+    8 fill two that cross. 232 still cross flattened a hundred times finer,
+    so the crossings are in the icons, not the flattening: a magnifier's
+    handle drawn over its lens in one subpath (bootstrap's =search=), left
+    to =nonzero= to merge. None in lucide, feather, tabler's outline or
+    heroicons' outline, which are strokes; bootstrap 61 of 2,078,
+    Font Awesome's solid 62 of 2,001, regular 11 of 273, brands 57 of 609;
+    mdi 14 of 7,447; Phosphor's fill 14 and regular 15 of 1,512; tabler's
+    filled 12 of 1,054; heroicons' solid 7 of 324; maki 2 of 215.
+  - /Rules differ/: in 110 icons (95 of heroicons' solid, which use
+    =evenodd=) =NonZero= and =EvenOdd= give different fills; both are
+    met exactly.
+  - /Caps/: at most 22 parts (tabler's outline; the 99th percentile of a
+    set at most 14) and 1,874 vertices a part (Font Awesome's brands; the
+    99th percentile at most 1,130). A pattern built from data over a fill, seamless across tiles at
   z2 and z14 as the pixel pattern check is, and the same symbol as a
   marker; a palette rewrite recolours both. Hundreds of symbols added and
   replaced, as styling from data would, within the id limit.

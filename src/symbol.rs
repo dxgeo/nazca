@@ -45,6 +45,9 @@
 
 use std::collections::BTreeMap;
 
+pub mod vector;
+pub use vector::{FillRule, Geometry, Paint, Part, Vector};
+
 /// The largest atlas side, in pixels: WebGL2's guaranteed texture size.
 pub const ATLAS_MAX: u32 = 2048;
 /// Transparent pixels around each image in the atlas, and the alignment of
