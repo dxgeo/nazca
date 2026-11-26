@@ -50,6 +50,7 @@
 
 use std::collections::BTreeMap;
 
+mod coverage;
 pub mod vector;
 pub use vector::{FillRule, Geometry, Paint, Part, Vector};
 
@@ -130,6 +131,32 @@ impl Symbol {
     /// centre.
     pub fn from_vector(vector: Vector) -> Symbol {
         Symbol { body: Body::Vector(vector), scale: 1.0, anchor: [0.5, 0.5], kind: Kind::Vector, markup: None }
+    }
+
+    /// A vector symbol drawn into a colour symbol, its longest side `size`
+    /// drawn pixels at `scale` image pixels each, with its slots in `fill`
+    /// and `line`, as a class's colours; anchored where it is. Its box fills
+    /// the image, stretched if rounding to whole pixels changed its aspect.
+    /// For a legend, or an embedder's own canvas: drawn as a marker, a
+    /// colour symbol's alpha is multiplied by its class's fill's again. An
+    /// error for a pixel symbol, a size or scale that isn't positive, an
+    /// image larger than [`ATLAS_MAX`], or a part past [`vector::MAX_VERTICES`]
+    /// at that size.
+    pub fn rasterize(&self, size: f32, scale: f32, fill: [f32; 4], line: [f32; 4]) -> Result<Symbol, String> {
+        let Body::Vector(vector) = &self.body else {
+            return Err("only a vector symbol is rasterized: a pixel symbol is pixels already".into());
+        };
+        if !(size.is_finite() && size > 0.0 && scale.is_finite() && scale > 0.0) {
+            return Err(format!("a vector symbol is drawn at a positive size and scale, not {size} and {scale}"));
+        }
+        let [w, h] = self.extent();
+        let k = (size * scale) as f64 / w.max(h);
+        let [pw, ph] = [w, h].map(|side| ((side * k).round() as u32).max(1));
+        if pw > ATLAS_MAX || ph > ATLAS_MAX {
+            return Err(format!("a vector symbol drawn at {pw} x {ph} pixels can't fit an atlas of {ATLAS_MAX} x {ATLAS_MAX}"));
+        }
+        let pixels = coverage::rasterize(vector, pw, ph, fill, line)?;
+        Ok(Symbol { body: Body::Pixels { width: pw, height: ph, pixels }, scale, anchor: self.anchor, kind: Kind::Colour, markup: None })
     }
 
     /// A symbol rasterized from SVG `markup`, its longest side `size` drawn

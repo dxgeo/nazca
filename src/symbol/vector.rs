@@ -166,6 +166,22 @@ impl Part {
     /// more than [`MAX_VERTICES`] vertices, or path data whose fill can't be
     /// split into polygons (§ OPEN QUESTIONS 7).
     pub(crate) fn flatten(&self, tolerance: f64) -> Result<Flat, String> {
+        let mut flat = self.outline(tolerance)?;
+        if self.is_path() && self.fill != Paint::None {
+            flat.polygons = structure(&flat.paths, self.fill_rule).map_err(|Crossing(a, b)| crossing_message(a, b))?;
+        }
+        Ok(flat)
+    }
+
+    /// Whether it is path data, whose subpaths its fill rule fills, rather
+    /// than geometry, whose polygons say which rings are holes.
+    pub(crate) fn is_path(&self) -> bool {
+        matches!(self.shape, Shape::Path { .. })
+    }
+
+    /// As [`Part::flatten`], but path data's fill left as its subpaths, for
+    /// a rasterizer that fills them by the rule as they are.
+    pub(crate) fn outline(&self, tolerance: f64) -> Result<Flat, String> {
         match &self.shape {
             Shape::Path { subpaths, .. } => {
                 let mut flat = Flat::default();
@@ -174,10 +190,6 @@ impl Part {
                     let pts = flatten_subpath(s, tolerance, &mut left)?;
                     flat.paths.push(pts);
                     flat.closed.push(s.closed);
-                }
-                if self.fill != Paint::None {
-                    flat.polygons = structure(&flat.paths, self.fill_rule)
-                        .map_err(|Crossing(a, b)| crossing_message(a, b))?;
                 }
                 Ok(flat)
             }

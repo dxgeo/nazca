@@ -590,6 +590,16 @@ library only:
   =Palette::check_reach= measures it by its box. It draws within its box,
   as a pixel symbol does within its image and SVG's =<symbol>= does. The
   GPU and the SVG writer draw nothing for it yet.
+- *A coverage rasterizer*, built 2026-11-26 (=symbol::coverage=, standard
+  library only), since a vector pattern samples the atlas whichever route
+  § OPEN QUESTIONS 7 takes for markers: a fill's coverage as exact area,
+  each edge adding the share of each pixel right of it and a running sum
+  along the row the winding, read by the fill rule, so crossing subpaths
+  fill as SVG fills them; a stroke's as distance, round ends and joins and
+  dots alike; parts laid in order in premultiplied colour.
+  =Symbol::rasterize(size, scale, fill, line)= hands it to an embedder as
+  a colour symbol, for a legend or its own canvas. Checked against exact
+  areas and =resvg= (§ CHECKS).
 
 *** SVG output
 - *=SvgWriter::symbols(&Symbols)=* before the layers that use them. Each
@@ -738,7 +748,10 @@ Ruled out:
    =vector_from_svg= accepts is a vector symbol, crossings included, and
    the route chosen is the atlas, or a feathered outline with a union of
    nazca's own. Ruled out: refusing them, leaving them pixel symbols
-   through =Symbol::from_svg= that blur past their size.
+   through =Symbol::from_svg= that blur past their size. The rasterizer
+   both routes need for patterns is built (2026-11-26) and fills them
+   exactly (§ CHECKS, /The rasterizer/); the feathered route would need,
+   besides, the mesh, the union and the stencil.
 8. *Markup handed in by the embedder.* Decided 2026-11-22 (user decision):
    markup only from =Symbol::from_svg=, so =Symbol= has no public markup
    field, and a symbol without the =symbols= feature is written as a PNG.
@@ -1027,7 +1040,19 @@ Ruled out:
     met exactly.
   - /Caps/: at most 22 parts (tabler's outline; the 99th percentile of a
     set at most 14) and 1,874 vertices a part (Font Awesome's brands; the
-    99th percentile at most 1,130). A pattern built from data over a fill, seamless across tiles at
+    99th percentile at most 1,130).
+  - /The rasterizer/, 2026-11-26: a pentagram, a stroked curve and a disc
+    with a hole, at 16, 24, 64 and 256 pixels, against =resvg= and, for the
+    pentagram, its exact areas sampled finely. Within 2 pixels of exact at
+    every size and under both rules, the excess where two edges cross in
+    one pixel; =resvg= within 21, sampling edges at a few levels. The two
+    agree on average to under 4 of 255 a pixel, single edge pixels by up
+    to 99. Time, native release on Apple silicon, mdi, bootstrap and Font
+    Awesome's solid (11,526 icons): 12 to 15 µs an icon at 24 pixels drawn
+    at 2 (a 48-pixel image), 53 to 70 µs at 64 at 2, 186 to 242 µs at 256.
+    So restyling 50 classes' icons at 24 pixels costs under a millisecond,
+    and a =point_size= on a zoom curve, drawn again at every size, costs
+    milliseconds a frame unless sizes are bucketed. A pattern built from data over a fill, seamless across tiles at
   z2 and z14 as the pixel pattern check is, and the same symbol as a
   marker; a palette rewrite recolours both. Hundreds of symbols added and
   replaced, as styling from data would, within the id limit.
