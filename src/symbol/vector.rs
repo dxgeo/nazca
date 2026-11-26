@@ -31,8 +31,10 @@
 //! at the size it is drawn at. Each is an error naming the part, so a symbol
 //! built from data can't grow without bound.
 
-// Flattening and fill structure are tested here and drawn from by
-// preparation, step 7's next part.
+// A fill's polygons (`Part::flatten`, `structure`) are what a feathered
+// outline would triangulate (`../../plans/custom-symbols.org` § OPEN
+// QUESTIONS 7); tested here, and drawn from by nothing while that waits. The
+// rasterizer reads `Part::outline`.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::sink::Sink;

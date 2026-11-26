@@ -200,8 +200,8 @@ impl SvgWriter {
             let fill = match style.pattern {
                 None => paint(style.fill),
                 Some(pattern) => {
-                    // Vector symbols aren't written yet (plans/custom-symbols.org
-                    // § STEPS 7).
+                    // Vector symbols aren't written yet
+                    // (`../plans/custom-symbols.org` § STEPS 7).
                     let Some(symbol) = self.symbols.get(&pattern.symbol.0).filter(|s| s.vector().is_none()) else { continue };
                     let Some(cell) = pattern.cell(symbol.extent()) else { continue };
                     let id = format!("pat{layer}-{class}");

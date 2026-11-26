@@ -27,9 +27,12 @@ its markup in SVG output, is built (2026-11-24) and checked natively, in
 without markup are byte-identical to step 4's. Step 6, the README and
 0.3.0, is written (2026-11-25). Step 7, vector symbols, is in 0.3.0 too,
 decided 2026-11-25 (user decision): the pull request into =main= waits for
-it, and step 6's README and release notes gain it. Its first part, shapes,
-is built (2026-11-25): =symbol::vector=, and the icon sets counted
-(§ CHECKS). The GPU part waits on § OPEN QUESTIONS 7. § STEPS builds one kind of
+it, and step 6's README and release notes gain it. Its shapes are built
+(2026-11-25): =symbol::vector=, and the icon sets counted (§ CHECKS); its
+symbols are held in =Symbols= (2026-11-25), and rasterized by
+=symbol::coverage= (2026-11-26), which patterns need whichever way
+markers are drawn. Drawing them on the GPU and in SVG waits on § OPEN
+QUESTIONS 7: the atlas route is recommended, not yet decided. § STEPS builds one kind of
 symbol at a time. Markers, dashes and pattern fills are three parts that
 share an atlas and a palette layout, so each can be built once the shared
 step is in.
@@ -542,8 +545,8 @@ past the size it was drawn at, or is built from data. Decided 2026-11-25
   the default build. Ruled out: path data only, which makes an embedder
   extract it from icon files itself.
 
-Built 2026-11-25, step 7's first part, as =symbol::vector=, standard
-library only:
+Built 2026-11-25 and 26, step 7's first parts, as =symbol::vector= and
+=symbol::coverage=, standard library only:
 - *=Vector::new(view_box, parts)=*, checking the box, the part count and
   each part's stroke width and colours, so a part's public fields are
   checked once it joins a symbol. =Part::path(d)= and
@@ -859,7 +862,10 @@ Ruled out:
    flattening) and from a =Sink=, literal and slot paint, the instanced
    symbol mesh, picking by shape, the caps, the antialiased edge as § OPEN
    QUESTIONS 7 settles, =<symbol>= output per class. In 0.3.0, decided
-   2026-11-25 (user decision), where it was a release of its own.
+   2026-11-25 (user decision), where it was a release of its own. Built so
+   far: the shapes, with the caps and =facets= (2026-11-25), vector symbols
+   in =Symbols= (2026-11-25), and the rasterizer (2026-11-26), § Later:
+   vector symbols.
 
 ** CHECKS
 - *Packing*: unit tests in =symbol.rs=. Ids stay stable across adds and a

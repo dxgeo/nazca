@@ -328,7 +328,9 @@ Design notes are in [plans/rendering.org](plans/rendering.org), the scope in
 -   **`style.rs`:** palettes with their markers, dashes and patterns,
     colormaps and zoom curves.
 -   **`symbol.rs`:** symbols and their atlas, and `Symbol::from_svg`
-    (feature `symbols`).
+    (feature `symbols`); `symbol/vector.rs`, vector symbols' shapes and
+    path data; `symbol/coverage.rs`, their rasterizer. The GPU and SVG
+    backends don't draw vector symbols yet.
 -   **`raster.rs`:** raster bands and the meshes they are drawn over.
 -   **`gl.rs`:** the GPU backend (feature `gl`), the only module allowed
     `unsafe`.

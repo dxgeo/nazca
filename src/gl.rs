@@ -1652,8 +1652,9 @@ fn patterns(palette: &Palette) -> Vec<(u8, Pattern)> {
 /// row `n / 256`, as (x, y, width, height) in atlas pixels, then (anchor x,
 /// anchor y, 1 for a mask or 0 for colour, 0). An id not held is all zeros,
 /// so has no width, and so is a vector symbol's, which has no image in the
-/// atlas: the GPU doesn't draw vector symbols yet (plans/custom-symbols.org
-/// § STEPS 7). As many rows as the highest id held needs, and at least one.
+/// atlas: the GPU doesn't draw vector symbols yet
+/// (`../plans/custom-symbols.org` § STEPS 7). As many rows as the highest id
+/// held needs, and at least one.
 fn symbol_table_texels(symbols: &Symbols) -> (usize, Vec<u8>) {
     let rows = symbols.iter().last().map_or(1, |(id, _, _)| id.0 as usize / SYMBOL_ROW + 1);
     let mut texels = vec![0.0f32; rows * SYMBOL_ROW * 8];
