@@ -5,8 +5,7 @@
 //! the cursor, right-drag to rotate about the window's centre, click to pick
 //! a county and toggle its selection, press H to toggle a hover state on the
 //! county picked last, press F to show every other county, press M to cycle
-//! the markers, press V to switch the route vector markers are drawn by,
-//! press D to cycle the outlines (solid, dashed, dotted,
+//! the markers, press D to cycle the outlines (solid, dashed, dotted,
 //! translucent), press P to cycle the patterns over the counties (a hatch,
 //! a stipple), and press R to cycle the raster overlay.
 //!
@@ -41,13 +40,10 @@
 //! over the counties, as P cycles them. `--check-patterns` checks pattern
 //! fills by reading the framebuffer, reports and exits. `--measure-markers`
 //! times the 2,500-point grid drawn as dots and as markers, reports and
-//! exits. `--vector-route` (`atlas` or `feathered`) draws the vector markers
-//! (`--markers vector`) by that route, as V switches between them
-//! (`plans/custom-symbols.org` § OPEN QUESTIONS 7). `--compare-vectors
-//! out.png` draws the vector symbols by both routes at seven sizes, upright
-//! and turned, into a framebuffer of one sample a pixel, writes them side by
-//! side, atlas on the left, and four times as large to `out-4x.png`, times
-//! both routes, reports and exits.
+//! exits. `--check-vectors out.png` draws the vector symbols at seven sizes,
+//! upright and turned, into a framebuffer of one sample a pixel, checks
+//! their fading and setting their symbols again, writes them to `out.png`
+//! and four times as large to `out-4x.png`, times them, reports and exits.
 
 mod data;
 mod tiles;
@@ -60,7 +56,7 @@ use glutin::surface::{GlSurface, Surface, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
 use glow::HasContext;
 use nazca::Camera;
-use nazca::gl::{Context, Renderer, VectorRoute};
+use nazca::gl::{Context, Renderer};
 use raw_window_handle::HasWindowHandle;
 use std::num::NonZeroU32;
 use tiles::{HOVERED, SELECTED, Stats, TiledMap};
@@ -79,8 +75,7 @@ struct Gfx {
     renderer: Renderer,
     map: TiledMap,
     own: Option<OwnGl>,
-    /// A binding of the spike's own, for the vector comparison's
-    /// framebuffer.
+    /// A binding of the spike's own, for the vector check's framebuffer.
     raw: Option<glow::Context>,
 }
 
@@ -150,9 +145,8 @@ struct Options {
     measure_markers: bool,
     patterns: Patterns,
     check_patterns: bool,
-    vector_route: VectorRoute,
-    /// Where the vector comparison writes its image.
-    compare: Option<String>,
+    /// Where the vector check writes its image.
+    check_vectors: Option<String>,
 }
 
 struct App {
@@ -169,11 +163,11 @@ struct App {
 impl App {
     fn redraw(&mut self) {
         let (Some(g), Some(camera)) = (&mut self.gfx, &self.camera) else { return };
-        if let Some(path) = self.options.compare.take() {
-            match compare_vectors(g, &path) {
+        if let Some(path) = self.options.check_vectors.take() {
+            match check_vectors(g, &path) {
                 Ok(report) => println!("{report}"),
                 Err(e) => {
-                    eprintln!("vector comparison failed: {e}");
+                    eprintln!("vector check failed: {e}");
                     std::process::exit(1);
                 }
             }
@@ -299,13 +293,13 @@ fn write_png(path: &str, w: u32, h: u32, pixels: &[u8]) {
     encoder.write_header().unwrap().write_image_data(pixels).unwrap();
 }
 
-/// Runs [`tiles::compare_vectors`] into a framebuffer of the spike's own,
+/// Runs [`tiles::check_vectors`] into a framebuffer of the spike's own,
 /// one sample a pixel, as a browser's is without antialiasing, where the
-/// window's has four; writes both routes side by side to `path`, and four
-/// times as large, each pixel a square, beside it.
-fn compare_vectors(g: &mut Gfx, path: &str) -> Result<String, String> {
+/// window's has four; writes what it drew to `path`, and four times as
+/// large, each pixel a square, beside it.
+fn check_vectors(g: &mut Gfx, path: &str) -> Result<String, String> {
     let raw = g.raw.as_ref().ok_or("no GL binding of the spike's own")?;
-    let [w, h] = tiles::compare_size();
+    let [w, h] = tiles::vector_size();
     // SAFETY: a framebuffer and renderbuffers of the spike's own, on the
     // current context, checked complete before nazca draws into them.
     let (framebuffer, renderbuffers) = unsafe {
@@ -321,43 +315,34 @@ fn compare_vectors(g: &mut Gfx, path: &str) -> Result<String, String> {
         }
         let status = raw.check_framebuffer_status(glow::FRAMEBUFFER);
         if status != glow::FRAMEBUFFER_COMPLETE {
-            return Err(format!("comparison framebuffer incomplete: 0x{status:x}"));
+            return Err(format!("vector check framebuffer incomplete: 0x{status:x}"));
         }
         (framebuffer, renderbuffers)
     };
     let start = std::time::Instant::now();
     let clock = move || start.elapsed().as_secs_f64() * 1e3;
-    let result = tiles::compare_vectors(&g.map, &g.gl, &mut g.renderer, &clock);
+    let result = tiles::check_vectors(&g.map, &g.gl, &mut g.renderer, &clock);
     // SAFETY: unbinds and deletes the spike's own objects.
     unsafe {
         raw.bind_framebuffer(glow::FRAMEBUFFER, None);
         raw.delete_framebuffer(framebuffer);
         renderbuffers.into_iter().for_each(|rb| raw.delete_renderbuffer(rb));
     }
-    let (images, report) = result?;
-    // The routes in order, a grey gap of 8 pixels between.
-    let (gap, row) = (8, (2 * w + 8) as usize * 4);
-    let mut out = [128u8, 128, 128, 255].repeat(row / 4 * h as usize);
-    for (k, (_, pixels)) in images.iter().enumerate() {
-        for (y, src) in pixels.chunks((w * 4) as usize).enumerate() {
-            let at = y * row + k * (w + gap) as usize * 4;
-            out[at..at + src.len()].copy_from_slice(src);
-        }
-    }
-    write_png(path, 2 * w + gap, h, &out);
+    let (pixels, report) = result?;
+    write_png(path, w, h, &pixels);
     let big_path = match path.strip_suffix(".png") {
         Some(stem) => format!("{stem}-4x.png"),
         None => format!("{path}-4x.png"),
     };
-    let big: Vec<u8> = out
-        .chunks(row)
+    let big: Vec<u8> = pixels
+        .chunks((w * 4) as usize)
         .flat_map(|line| {
             let wide: Vec<u8> = line.chunks(4).flat_map(|px| px.repeat(4)).collect();
             wide.repeat(4)
         })
         .collect();
-    write_png(&big_path, 4 * (2 * w + gap), 4 * h, &big);
-    Ok(format!("{report}\nwrote {path} and {big_path}: the atlas route on the left, the feathered on the right"))
+    write_png(&big_path, 4 * w, 4 * h, &big);
+    Ok(format!("{report}\n  drawn one sample a pixel; wrote {path} and {big_path}"))
 }
 
 fn report(pick: Option<&(String, u32)>, px: [f64; 2]) {
@@ -396,17 +381,13 @@ impl ApplicationHandler for App {
             let context = context.make_current(&surface).unwrap();
             let gl = Context::from_loader(|s| display.get_proc_address(s));
             let own = self.options.own_gl.then(|| OwnGl::new(glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s))));
-            let raw = self.options.compare.is_some().then(|| glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)));
+            let raw = self.options.check_vectors.is_some().then(|| glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)));
             (context, surface, gl, own, raw)
         };
         println!("GL: {}, stencil bits: {}", gl.version(), config.stencil_size());
 
         let mut renderer = Renderer::new(&gl).unwrap();
-        renderer.set_vector_route(self.options.vector_route);
         let map = TiledMap::new(&gl, &mut renderer, 16 << 20, self.options.overlay);
-        for (id, why) in renderer.feather_refused() {
-            println!("the feathered route refuses symbol {id:?}: {why}");
-        }
 
         // Fit the counties, with a margin.
         let size = window.inner_size();
@@ -485,16 +466,6 @@ impl ApplicationHandler for App {
                     g.map.set_markers(&g.gl, &g.renderer, next);
                     println!("markers: {next:?}");
                 }
-                Key::Character(c) if c.eq_ignore_ascii_case("v") => {
-                    let next = match g.renderer.vector_route() {
-                        VectorRoute::Atlas => VectorRoute::Feathered,
-                        _ => VectorRoute::Atlas,
-                    };
-                    g.renderer.set_vector_route(next);
-                    // The palette draws its vector markers again in the route.
-                    g.map.set_markers(&g.gl, &g.renderer, g.map.markers());
-                    println!("vector route: {next:?}");
-                }
                 Key::Character(c) if c.eq_ignore_ascii_case("d") => {
                     let next = g.map.outlines().next();
                     g.map.set_outlines(&g.gl, &g.renderer, next);
@@ -527,7 +498,7 @@ impl ApplicationHandler for App {
 
 fn main() {
     let usage = || -> ! {
-        eprintln!("usage: spike [--screenshot out.png] [--bearing degrees] [--raster continuous|categorical] [--pick X,Y] [--select X,Y] [--hover X,Y] [--zoom F] [--filter] [--svg out.svg] [--check-state] [--own-gl] [--markers colour|mask|markup] [--check-markers] [--centre NAME] [--level Z] [--outlines dashed|dotted|translucent] [--check-dashes] [--patterns hatch|stipple] [--check-patterns] [--measure-markers] [--markers vector] [--vector-route atlas|feathered] [--compare-vectors out.png]");
+        eprintln!("usage: spike [--screenshot out.png] [--bearing degrees] [--raster continuous|categorical] [--pick X,Y] [--select X,Y] [--hover X,Y] [--zoom F] [--filter] [--svg out.svg] [--check-state] [--own-gl] [--markers colour|mask|markup] [--check-markers] [--centre NAME] [--level Z] [--outlines dashed|dotted|translucent] [--check-dashes] [--patterns hatch|stipple] [--check-patterns] [--measure-markers] [--markers vector] [--check-vectors out.png]");
         std::process::exit(2);
     };
     let mut options = Options {
@@ -550,8 +521,7 @@ fn main() {
         measure_markers: false,
         patterns: Patterns::None,
         check_patterns: false,
-        vector_route: VectorRoute::Atlas,
-        compare: None,
+        check_vectors: None,
     };
     let mut args = std::env::args().skip(1);
     let point = |value: &str| -> [f64; 2] {
@@ -625,14 +595,7 @@ fn main() {
                     _ => usage(),
                 }
             }
-            "--vector-route" => {
-                options.vector_route = match value.as_str() {
-                    "atlas" => VectorRoute::Atlas,
-                    "feathered" => VectorRoute::Feathered,
-                    _ => usage(),
-                }
-            }
-            "--compare-vectors" => options.compare = Some(value),
+            "--check-vectors" => options.check_vectors = Some(value),
             "--centre" => options.centre = Some(value),
             "--level" => options.level = Some(value.parse().unwrap_or_else(|_| usage())),
             "--pick" => options.pick = Some(point(&value)),

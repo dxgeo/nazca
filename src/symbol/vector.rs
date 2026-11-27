@@ -23,17 +23,19 @@
 //! as SVG strokes one with round ends. With no stroke it draws nothing.
 //!
 //! A part's [`Paint`] is none, a literal colour, or a slot: the class's
-//! `fill` or `line` colour, read from the palette at draw time, so one pin
-//! serves every class's colour while its glyph stays white.
+//! `fill` or `line` colour, so one pin serves every class's colour while its
+//! glyph stays white. The fill's alpha doesn't paint its slot: drawn as a
+//! marker, it fades the whole symbol, as a colour marker's does.
 //!
 //! *Limits an embedder can rely on*: a symbol holds at most [`MAX_PARTS`]
 //! parts, and a part at most [`MAX_VERTICES`] vertices, its curves flattened
 //! at the size it is drawn at. Each is an error naming the part, so a symbol
 //! built from data can't grow without bound.
 
-// A fill's polygons (`Part::flatten`, `structure`) are what the feathered
-// route triangulates (`super::feather`), which only the `gl` backend draws
-// from. The rasterizer reads `Part::outline`.
+// A fill's polygons (`Part::flatten`, `structure`) were what a feathered
+// outline would triangulate (`../../plans/custom-symbols.org` § OPEN
+// QUESTIONS 7), which the atlas route settled against; tested here, and drawn
+// from by nothing. The rasterizer reads `Part::outline`.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::sink::Sink;
@@ -61,7 +63,8 @@ pub enum Paint {
     None,
     /// A colour of its own, RGBA with straight alpha, as a style's are.
     Colour([f32; 4]),
-    /// The class's `fill` colour.
+    /// The class's `fill` colour, opaque: as a marker, the fill's alpha
+    /// fades the whole symbol instead.
     Fill,
     /// The class's `line` colour.
     Line,

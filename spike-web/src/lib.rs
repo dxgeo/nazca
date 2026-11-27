@@ -4,14 +4,13 @@
 //! right-drag to rotate about the canvas's centre, click to pick a county
 //! and toggle its selection, press H to toggle a hover state on the county
 //! picked last, press F to show every other county, press M to cycle the
-//! counties' markers, press V to switch the route vector markers are drawn
-//! by, press D to cycle their outlines, press P to cycle the
+//! counties' markers, press D to cycle their outlines, press P to cycle the
 //! patterns over them, press S to log the view as an SVG to the console,
 //! press C to run the state check, press K to run the marker check, press X
 //! to run the dash check and T the pattern check (their reports logged to
 //! the console too), press B to time markers against dots (logged too),
-//! press W to time vector markers by both routes (logged too), and press R
-//! to cycle the raster overlay.
+//! press W to run the vector check (logged too), and press R to cycle the
+//! raster overlay.
 //!
 //!   wasm-pack build --target web --release
 //!   python3 -m http.server   # then open http://localhost:8000/
@@ -26,7 +25,7 @@ mod tiles;
 
 use data::Overlay;
 use nazca::Camera;
-use nazca::gl::{Context, Renderer, VectorRoute};
+use nazca::gl::{Context, Renderer};
 use std::cell::RefCell;
 use std::rc::Rc;
 use tiles::{HOVERED, SELECTED, TiledMap};
@@ -57,7 +56,7 @@ impl State {
         let s = self.map.draw(&self.gl, &self.renderer, &self.camera);
         if let Some(stats) = &self.stats {
             stats.set_text_content(Some(&format!(
-                "{} · level {} · {} tiles drawn, {} just prepared · {} cached, {} KB · {w}x{h} px · overlay {:?} · markers {:?} by {:?} · patterns {:?}{}",
+                "{} · level {} · {} tiles drawn, {} just prepared · {} cached, {} KB · {w}x{h} px · overlay {:?} · markers {:?} · patterns {:?}{}",
                 self.version,
                 s.level,
                 s.drawn,
@@ -66,7 +65,6 @@ impl State {
                 s.cached_bytes / 1024,
                 self.map.overlay(),
                 self.map.markers(),
-                self.renderer.vector_route(),
                 self.map.patterns(),
                 self.picked
             )));
@@ -193,16 +191,6 @@ pub fn start() -> Result<(), JsValue> {
                 let next = st.map.markers().next();
                 st.map.set_markers(&st.gl, &st.renderer, next);
             }
-            "v" => {
-                let next = match st.renderer.vector_route() {
-                    VectorRoute::Atlas => VectorRoute::Feathered,
-                    _ => VectorRoute::Atlas,
-                };
-                st.renderer.set_vector_route(next);
-                // The palette draws its vector markers again in the route.
-                let markers = st.map.markers();
-                st.map.set_markers(&st.gl, &st.renderer, markers);
-            }
             "d" => {
                 let next = st.map.outlines().next();
                 st.map.set_outlines(&st.gl, &st.renderer, next);
@@ -244,12 +232,12 @@ pub fn start() -> Result<(), JsValue> {
                 let performance = web_sys::window().and_then(|w| w.performance());
                 let clock = move || performance.as_ref().map_or(0.0, |p| p.now());
                 let State { map, gl, renderer, .. } = &mut *st;
-                let report = match tiles::compare_vectors(map, gl, renderer, &clock) {
+                let report = match tiles::check_vectors(map, gl, renderer, &clock) {
                     Ok((_, report)) => report,
-                    Err(e) => format!("vector comparison failed: {e}"),
+                    Err(e) => format!("vector check failed: {e}"),
                 };
                 web_sys::console::log_1(&report.clone().into());
-                st.picked = format!(" · {}", report.lines().nth(2).unwrap_or_default().trim());
+                st.picked = format!(" · {}", report.lines().next().unwrap_or_default());
             }
             "k" => {
                 st.picked = match tiles::check_markers(&mut st.map, &st.gl, &st.renderer, &st.camera) {

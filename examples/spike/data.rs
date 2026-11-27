@@ -185,11 +185,10 @@ pub enum Markers {
     /// markup ([`nazca::Symbol::from_svg`]): the pin a mask painted in
     /// `currentColor`, the badge in colour with a gradient.
     Markup,
-    /// Vector symbols ([`nazca::Symbol::from_vector`]), drawn by the
-    /// renderer's route: the pin in its class's fill, outlined, with a
-    /// white dot; a star whose path crosses itself, which the feathered
-    /// route refuses; and a house of strokes in its class's line colour,
-    /// turning with the map.
+    /// Vector symbols ([`nazca::Symbol::from_vector`]): the pin in its
+    /// class's fill, outlined, with a white dot; a star whose path crosses
+    /// itself; and a house of strokes in its class's line colour, turning
+    /// with the map.
     Vector,
 }
 
@@ -523,24 +522,25 @@ fn house(symbol: SymbolId, size: f32, align: Align, rotation: f32) -> Style {
     style
 }
 
-/// The vector comparison's sizes, a column each.
-pub const COMPARE_SIZES: [f32; 7] = [12.0, 16.0, 20.0, 24.0, 32.0, 48.0, 64.0];
+/// The vector check's sizes, a column each.
+pub const VECTOR_SIZES: [f32; 7] = [12.0, 16.0, 20.0, 24.0, 32.0, 48.0, 64.0];
 /// Its rows: the pin, the star and the house, each upright and then turned
 /// by this many degrees.
-pub const COMPARE_TURN: f32 = 30.0;
+pub const VECTOR_TURN: f32 = 30.0;
 
-/// The vector comparison's palette: class `1 + row * 7 + column` draws row
-/// `row` of the comparison at column `column`'s size.
-pub fn compare_palette(icons: &Icons) -> Palette {
+/// The vector check's palette: class `1 + row * 7 + column` draws row `row`
+/// of the check at column `column`'s size, its fill's alpha `alpha`.
+pub fn vector_palette(icons: &Icons, alpha: f32) -> Palette {
     let mut p = Palette::new();
-    for (row, rotation) in [0.0, COMPARE_TURN, 0.0, COMPARE_TURN, 0.0, COMPARE_TURN].into_iter().enumerate() {
-        for (column, size) in COMPARE_SIZES.into_iter().enumerate() {
-            let style = match row / 2 {
+    for (row, rotation) in [0.0, VECTOR_TURN, 0.0, VECTOR_TURN, 0.0, VECTOR_TURN].into_iter().enumerate() {
+        for (column, size) in VECTOR_SIZES.into_iter().enumerate() {
+            let mut style = match row / 2 {
                 0 => marker(icons.pin_vector, size, Align::Screen, rotation, [0.13, 0.4, 0.85, 1.0]),
                 1 => marker(icons.star, size, Align::Screen, rotation, STAR),
                 _ => house(icons.house, size, Align::Screen, rotation),
             };
-            p.set(1 + (row * COMPARE_SIZES.len() + column) as u8, style);
+            style.fill[3] = alpha;
+            p.set(1 + (row * VECTOR_SIZES.len() + column) as u8, style);
         }
     }
     p

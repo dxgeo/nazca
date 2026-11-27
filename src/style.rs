@@ -60,8 +60,8 @@ pub enum Align {
 }
 
 /// A symbol drawn at a point, its longest side the class's `point_size`. A
-/// mask marker takes the class's `fill` colour; a colour marker's alpha is
-/// multiplied by the fill's, so a class needs an opaque fill, not
+/// mask marker takes the class's `fill` colour; a colour or vector marker's
+/// alpha is multiplied by the fill's, so a class needs an opaque fill, not
 /// [`Style::default`]'s transparent one, to draw it as it is. Check a
 /// palette's markers against the tiles' guard band with
 /// [`Palette::check_reach`].

@@ -51,7 +51,6 @@
 use std::collections::BTreeMap;
 
 mod coverage;
-pub(crate) mod feather;
 pub mod vector;
 pub use vector::{FillRule, Geometry, Paint, Part, Vector};
 
@@ -80,8 +79,10 @@ pub enum Kind {
     /// Only its alpha is used, tinted by the class's `fill`: one hatch or one
     /// pin serves every colour a palette gives it.
     Mask,
-    /// Shapes, each in its own paint ([`Paint`]). A symbol made by
-    /// [`Symbol::from_vector`] has this kind and no other.
+    /// Shapes, each in its own paint ([`Paint`]). As for a colour symbol,
+    /// the alpha of the class's `fill` multiplies its alpha, every part's
+    /// alike. A symbol made by [`Symbol::from_vector`] has this kind and no
+    /// other.
     Vector,
 }
 

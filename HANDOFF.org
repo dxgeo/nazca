@@ -86,18 +86,20 @@ the runs and numbers.
   21), agreeing with =resvg= to under 4 of 255 a pixel on average; 12 to
   15 µs an icon at 24 pixels drawn at 2, natively. Patterns need it
   whichever way markers are drawn.
-- *Both antialiasing routes*, 2026-11-26, built for the spike to compare
-  (§ OPEN QUESTIONS 7): the atlas route (each palette rasterizes its
-  classes' vector markers into an atlas of its own, row 7 of a palette now
-  8 rows; upright ones land on whole pixels) and the feathered route
-  (=symbol::feather=, a shape texture, per-part instanced fills, a
-  stencilled one-pixel edge outside them, strokes), switched by a hidden
-  =Renderer::set_vector_route=. The spike's =--markers vector=, V,
-  =--vector-route=, and =--compare-vectors out.png= (W times it in the
-  browser). Alike to look at; the feathered route 20 times the draw cost
-  natively, 23 in Chrome, refuses the crossing star, and interleaves
-  overlapping markers' parts (§ CHECKS, /Both routes/). Vector patterns
-  still draw nothing.
+- *Both antialiasing routes*, 2026-11-26, built and compared (§ CHECKS,
+  /Both routes/): alike to look at, the feathered route 20 times the draw
+  cost natively and 23 in Chrome, refusing crossings and interleaving
+  overlapping markers' parts. *The atlas route chosen* the same day (user
+  decision, § OPEN QUESTIONS 7), the feathered one removed (its commit,
+  =ad04fde=, keeps it), and built as the renderer's /looks/: a vector
+  symbol at a class's size in its colours drawn once into an atlas the
+  renderer holds, named from a palette's row 7 (8 rows now) by an id a
+  repack doesn't change, so =set_symbols= touches no palette; upright, a
+  look lands on whole pixels. The fill's alpha fades the whole marker
+  (user decision), so fading draws nothing. Checked natively and in
+  Chrome's WebGL2 (=--check-vectors out.png=, W; § CHECKS, /Looks/).
+  Vector patterns still draw nothing; =Part::flatten= and =structure=,
+  for a feathered fill's polygons, are now drawn from by nothing.
 
 ** NEXT SESSION
 - *Step 7, vector symbols*, in 0.3.0 before the pull request merges
@@ -105,11 +107,10 @@ the runs and numbers.
   QUESTIONS 7), then the README and the release notes for it. Decided
   2026-11-25: symbols built from data; in =Symbols= under the same ids;
   markers and pattern fills; =Symbol::vector_from_svg= through =usvg=.
-  Built: the shapes, vector symbols in =Symbols=, the rasterizer, and both
-  antialiasing routes for the spike to compare. *First, the user's choice
-  of route* after the comparison (§ CHECKS, /Both routes/), then the
-  other route and =set_vector_route= removed. Then vector patterns into
-  the palette's atlas, SVG output (a =<symbol>= per symbol and class used),
+  Built: the shapes, vector symbols in =Symbols=, the rasterizer, vector
+  markers on the GPU as looks. Next: vector patterns (a look at the
+  pattern's repeat, sampled as a pixel pattern is), SVG output (a
+  =<symbol>= per symbol and class used),
   =vector_from_svg=, the spike's look and checks, natively and in Chrome's
   and Safari's WebGL2 (Safari run by the user).
 - *Merge* the pull request into =main= (the user's step).
@@ -134,6 +135,9 @@ the runs and numbers.
   patterns, M the markers (colour, mask, markup), H hovers the county
   picked last, and =--check-dashes= and =--check-patterns= run their checks
   and exit. =--measure-markers= times the point grid as dots and markers.
+  =--markers vector= opens with vector markers, and =--check-vectors
+  out.png= runs the vector check, writes its view and exits (W in the
+  browser logs its report).
 - Browser: =cd spike-web && wasm-pack build --target web --release=, then
   =python3 -m http.server= there and open the page. X runs the dash check
   and T the pattern check, each logging its report to the console; B

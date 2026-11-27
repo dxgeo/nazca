@@ -12,7 +12,7 @@
 //! embedder fetches asynchronously and draws whatever the plan says now.
 
 use crate::data::{self, Counties, Icons, MARKER_BASE, Markers, Outlines, Overlay, Patterns, QUARTERS};
-use nazca::gl::{Context, GpuColormap, GpuMesh, GpuPalette, GpuRaster, GpuState, Pick, Picker, Renderer, VectorRoute};
+use nazca::gl::{Context, GpuColormap, GpuMesh, GpuPalette, GpuRaster, GpuState, Pick, Picker, Renderer};
 use nazca::grid::{Rect, TileFrame};
 use nazca::svg::SvgWriter;
 use nazca::{Camera, Dash, Detail, Mesh, MeshBuilder, Palette, Plan, Sink, Style, TileCache, TileGrid, TileId, TileKey, TileSelector};
@@ -457,33 +457,29 @@ pub fn measure_markers(map: &TiledMap, gl: &Context, renderer: &Renderer, size: 
     Ok(format!("marker cost, ms a draw of {} points at {} x {}:\n  {}", GRID * GRID, size[0], size[1], report.join("\n  ")))
 }
 
-/// The vector comparison's cell, in pixels: a column a size, a row a symbol
+/// The vector check's cell, in pixels: a column a size, a row a symbol
 /// upright or turned.
 const CELL: u32 = 96;
 
-/// A route and its comparison's pixels.
-pub type RouteImage = (VectorRoute, Vec<u8>);
-
-/// The vector comparison's size in pixels.
-pub fn compare_size() -> [u32; 2] {
-    [CELL * data::COMPARE_SIZES.len() as u32, CELL * 6]
+/// The vector check's size in pixels.
+pub fn vector_size() -> [u32; 2] {
+    [CELL * data::VECTOR_SIZES.len() as u32, CELL * 6]
 }
 
-/// A point a cell of the vector comparison, of class `1 + row * 7 +
-/// column`, placed so the symbol's box is centred in its cell when upright,
-/// and off the pixel grid by a fraction of its own, as points on a map are.
-/// Its square, which it claims, covers the comparison; drawn a map unit a
-/// pixel.
-fn compare_mesh(icons: &Icons) -> Mesh {
-    let [w, h] = compare_size().map(|v| v as f32);
+/// A point a cell of the vector check, of class `1 + row * 7 + column`,
+/// placed so the symbol's box is centred in its cell when upright, and off
+/// the pixel grid by a fraction of its own, as points on a map are. Its
+/// square, which it claims, covers the check; drawn a map unit a pixel.
+fn vector_mesh(icons: &Icons) -> Mesh {
+    let [w, h] = vector_size().map(|v| v as f32);
     let half_span = w.max(h) / 2.0;
     let mut m = Mesh::new(TileFrame { center: [0.0, 0.0], half_span: half_span as f64 });
     for row in 0..6 {
         let symbol = icons.symbols.get([icons.pin_vector, icons.star, icons.house][row / 2]).unwrap();
         let [_, _, bw, bh] = symbol.vector().unwrap().view_box().map(|v| v as f32);
         let anchor = symbol.anchor;
-        for (column, size) in data::COMPARE_SIZES.into_iter().enumerate() {
-            let class = 1 + row * data::COMPARE_SIZES.len() + column;
+        for (column, size) in data::VECTOR_SIZES.into_iter().enumerate() {
+            let class = 1 + row * data::VECTOR_SIZES.len() + column;
             let fraction = (class * 37 % 100) as f32 / 100.0;
             let [bx, by] = [bw, bh].map(|b| b * size / bw.max(bh));
             let x = (column as f32 + 0.5) * CELL as f32 - w / 2.0 + (anchor[0] - 0.5) * bx + fraction;
@@ -496,33 +492,78 @@ fn compare_mesh(icons: &Icons) -> Mesh {
     m
 }
 
-/// Draws the vector symbols by both routes (`plans/custom-symbols.org` §
-/// OPEN QUESTIONS 7) into the bound framebuffer, which should hold one
-/// sample a pixel, as a browser's does without antialiasing: a column a
-/// size of [`data::COMPARE_SIZES`], a row each of the pin, the star and the
-/// house, upright and turned. Returns each route's pixels at
-/// [`compare_size`], RGBA8, top row first, and a report: what the feathered
-/// route refused, and each route's cost by `clock` in milliseconds, to draw
-/// the 2,500-point grid of 24-pixel pins and to restyle the comparison's 42
-/// classes. Leaves `renderer` in the route it was.
-pub fn compare_vectors(map: &TiledMap, gl: &Context, renderer: &mut Renderer, clock: &dyn Fn() -> f64) -> Result<(Vec<RouteImage>, String), String> {
+/// Checks vector markers (`plans/custom-symbols.org` § STEPS 7), drawn into
+/// the bound framebuffer, which should hold one sample a pixel as a
+/// browser's does without antialiasing: a column a size of
+/// [`data::VECTOR_SIZES`], a row each of the pin, the star and the house,
+/// upright and turned. Faded to half by their fill's alpha, every pixel is
+/// halfway to the white background, each part faded alike; set again, the
+/// same symbols leave the palette drawing the same. Returns the opaque
+/// pixels at [`vector_size`], RGBA8, top row first, and a report with each
+/// cost by `clock` in milliseconds: a draw of the 2,500-point grid of
+/// 24-pixel pins, against the same as a mask pin, and restyling the check's
+/// 42 classes with looks not drawn yet, drawn already, and faded.
+pub fn check_vectors(map: &TiledMap, gl: &Context, renderer: &mut Renderer, clock: &dyn Fn() -> f64) -> Result<(Vec<u8>, String), String> {
     let icons = &map.icons;
-    let size = compare_size();
+    let size = vector_size();
     let camera = Camera::new([0.0, 0.0], 1.0, size);
-    let mesh = renderer.upload(gl, &compare_mesh(icons))?;
+    let mesh = renderer.upload(gl, &vector_mesh(icons))?;
+    let read = |renderer: &Renderer, palette: &GpuPalette| {
+        renderer.begin_frame(gl, &camera, [1.0; 4]);
+        renderer.begin_layer(gl);
+        renderer.draw(gl, &mesh, &camera, palette);
+        gl.read_pixels(size)
+    };
+    // The looks drawn fresh: these sizes and colours no palette drew yet.
+    let opaque = data::vector_palette(icons, 1.0);
+    let t = clock();
+    let mut gpu = renderer.palette(gl, &opaque)?;
+    gl.read_pixels([1, 1]);
+    let first = clock() - t;
+    let t = clock();
+    for _ in 0..20 {
+        renderer.update_palette(gl, &mut gpu, &opaque);
+    }
+    gl.read_pixels([1, 1]);
+    let again = (clock() - t) / 20.0;
+    let half = data::vector_palette(icons, 0.5);
+    let t = clock();
+    for _ in 0..20 {
+        renderer.update_palette(gl, &mut gpu, &half);
+        renderer.update_palette(gl, &mut gpu, &opaque);
+    }
+    gl.read_pixels([1, 1]);
+    let fade = (clock() - t) / 40.0;
+    let pixels = read(renderer, &gpu);
+    renderer.update_palette(gl, &mut gpu, &half);
+    let faded = read(renderer, &gpu);
+    renderer.update_palette(gl, &mut gpu, &opaque);
+    renderer.set_symbols(gl, &icons.symbols)?;
+    let reset = read(renderer, &gpu);
+    gpu.free(gl);
+    mesh.free(gl);
+    // Halfway to white, over a cell's worth of rounding.
+    let (mut worst, mut marked) = (0, 0);
+    for (o, f) in pixels.iter().zip(&faded) {
+        let expect = 255.0 - (255.0 - *o as f32) / 2.0;
+        worst = worst.max((*f as f32 - expect).abs().round() as u32);
+        marked += (*o < 250) as u32;
+    }
+    if worst > 2 {
+        return Err(format!("faded to half, a channel lay {worst} from halfway to white"));
+    }
+    if reset != pixels {
+        return Err("the same symbols set again changed what the palette draws".into());
+    }
+
     let grid = renderer.upload(gl, &grid_mesh(Kind::Point, 0))?;
     let grid_camera = Camera::new([0.0, 0.0], 2.0 / size[0].min(size[1]) as f64, size);
-    let looks = data::compare_palette(icons);
-    let was = renderer.vector_route();
-    let mut images = Vec::new();
-    let mut draws = Vec::new();
-    let mut restyles = Vec::new();
-    // Each draw ten times a frame, a layer each, the frame waited for by
-    // reading a pixel back, an empty frame's time taken off.
-    let time = |renderer: &Renderer, draw: &dyn Fn(&Renderer)| {
+    // Ten draws a frame, a layer each, the frame waited for by reading a
+    // pixel back, an empty frame's time taken off.
+    let time = |draw: &dyn Fn()| {
         let frame = || {
             renderer.begin_frame(gl, &grid_camera, [1.0; 4]);
-            draw(renderer);
+            draw();
             gl.read_pixels([1, 1]);
         };
         (0..3).for_each(|_| frame());
@@ -530,57 +571,32 @@ pub fn compare_vectors(map: &TiledMap, gl: &Context, renderer: &mut Renderer, cl
         (0..30).for_each(|_| frame());
         (clock() - t) / 30.0
     };
-    let empty = time(renderer, &|_| {});
-    // Row 0, column 3: the upright pin at 24 pixels.
-    let mut pins = Palette::new();
-    pins.set(1, looks.styles()[4]);
-    let ten = |renderer: &Renderer, palette: &GpuPalette| {
+    let ten = |palette: &GpuPalette| {
         for _ in 0..10 {
             renderer.begin_layer(gl);
             renderer.draw(gl, &grid, &grid_camera, palette);
         }
     };
+    let empty = time(&|| {});
+    // Row 0, column 3: the upright pin at 24 pixels.
+    let mut pins = Palette::new();
+    pins.set(1, opaque.styles()[4]);
     let (_, mask) = &data::grid_looks(icons, 24.0)[2];
-    let mask = renderer.palette(gl, mask)?;
-    let mask_ms = (time(renderer, &|r| ten(r, &mask)) - empty) / 10.0;
-    mask.free(gl);
-    for route in [VectorRoute::Atlas, VectorRoute::Feathered] {
-        renderer.set_vector_route(route);
-        let mut gpu = renderer.palette(gl, &looks)?;
-        renderer.begin_frame(gl, &camera, [1.0; 4]);
-        renderer.begin_layer(gl);
-        renderer.draw(gl, &mesh, &camera, &gpu);
-        let pixels = gl.read_pixels(size);
-        // GL's rows run bottom-up.
-        images.push((route, pixels.chunks((size[0] * 4) as usize).rev().flatten().copied().collect()));
-        let t = clock();
-        for _ in 0..20 {
-            renderer.update_palette(gl, &mut gpu, &looks);
-        }
-        gl.read_pixels([1, 1]);
-        restyles.push((clock() - t) / 20.0);
+    let mut ms = Vec::new();
+    for palette in [mask, &pins] {
+        let gpu = renderer.palette(gl, palette)?;
+        ms.push((time(&|| ten(&gpu)) - empty) / 10.0);
         gpu.free(gl);
-        let pins = renderer.palette(gl, &pins)?;
-        draws.push((time(renderer, &|r| ten(r, &pins)) - empty) / 10.0);
-        pins.free(gl);
     }
-    renderer.set_vector_route(was);
-    mesh.free(gl);
     grid.free(gl);
-    let name = |id| match id {
-        _ if id == icons.pin_vector => "the pin",
-        _ if id == icons.star => "the star",
-        _ if id == icons.house => "the house",
-        _ => "a symbol",
-    };
-    let refused: Vec<String> = renderer.feather_refused().iter().map(|(id, why)| format!("{}: {why}", name(*id))).collect();
     let report = [
-        format!("vector comparison at {} x {}, one sample a pixel", size[0], size[1]),
-        format!("the feathered route refused {}", if refused.is_empty() { "nothing".into() } else { refused.join("; ") }),
-        format!("{} 24-pixel pins, ms a draw: as a mask {mask_ms:.3}, atlas {:.3}, feathered {:.3}", GRID * GRID, draws[0], draws[1]),
-        format!("restyling the comparison's 42 classes, ms: atlas {:.3}, feathered {:.3}", restyles[0], restyles[1]),
+        format!("vector check passed at {} x {}", size[0], size[1]),
+        format!("faded to half, {marked} channels drawn within {worst} of halfway to white; set again, the same symbols drew the same"),
+        format!("{} 24-pixel pins, ms a draw: as a mask {:.3}, as a vector {:.3}", GRID * GRID, ms[0], ms[1]),
+        format!("the 42 classes, ms: first drawn {first:.3}, restyled as they were {again:.3}, faded {fade:.3}"),
     ];
-    Ok((images, report.join("\n  ")))
+    // GL's rows run bottom-up.
+    Ok((pixels.chunks((size[0] * 4) as usize).rev().flatten().copied().collect(), report.join("\n  ")))
 }
 
 /// Checks what the counties are too few to reach, by drawing `GRID` x `GRID`

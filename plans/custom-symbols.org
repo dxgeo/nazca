@@ -31,8 +31,10 @@ it, and step 6's README and release notes gain it. Its shapes are built
 (2026-11-25): =symbol::vector=, and the icon sets counted (§ CHECKS); its
 symbols are held in =Symbols= (2026-11-25), and rasterized by
 =symbol::coverage= (2026-11-26), which patterns need whichever way
-markers are drawn. Drawing them on the GPU and in SVG waits on § OPEN
-QUESTIONS 7: the atlas route is recommended, not yet decided. § STEPS builds one kind of
+markers are drawn. The GPU draws vector markers by the atlas route,
+decided 2026-11-26 (user decision, § OPEN QUESTIONS 7) after both routes
+were built and compared, as looks the renderer holds for every palette
+(built 2026-11-26); vector patterns and SVG output are next. § STEPS builds one kind of
 symbol at a time. Markers, dashes and pattern fills are three parts that
 share an atlas and a palette layout, so each can be built once the shared
 step is in.
@@ -762,6 +764,23 @@ Ruled out:
    markers landed on whole pixels to show the rasterizer's exact coverage;
    the feathered route 20 times the atlas's draw cost natively and 23 in
    Chrome, and draws the parts of overlapping markers interleaved.
+   Decided 2026-11-26 (user decision): the atlas route, the feathered route
+   and the switch removed. With it, two more (user decision, the same day):
+   - /The looks are the renderer's/, not each palette's: a look (a vector
+     symbol at a size in a class's colours) is drawn once into an atlas the
+     renderer holds, and a palette names it by a look id that a repack
+     doesn't change. So =set_symbols= touches no palette, as for pixel
+     symbols, redrawing under the same ids only the looks whose symbol
+     changed, and a palette drawing a look already drawn draws nothing
+     again. A palette holds each of its looks; one no palette holds is
+     kept until they are most, then dropped. Ruled out: an atlas of each
+     palette's own, which went stale on =set_symbols= and drew every look
+     again at every restyle.
+   - /The fill's alpha fades the whole marker/, as a colour marker's: the
+     =Fill= slot is painted opaque and the image's alpha multiplied by the
+     fill's, every part alike. So fading a class draws no look. Ruled out:
+     the alpha painting the slot alone, which faded a pin's head but not
+     its white dot.
 8. *Markup handed in by the embedder.* Decided 2026-11-22 (user decision):
    markup only from =Symbol::from_svg=, so =Symbol= has no public markup
    field, and a symbol without the =symbols= feature is written as a PNG.
@@ -871,8 +890,10 @@ Ruled out:
    QUESTIONS 7 settles, =<symbol>= output per class. In 0.3.0, decided
    2026-11-25 (user decision), where it was a release of its own. Built so
    far: the shapes, with the caps and =facets= (2026-11-25), vector symbols
-   in =Symbols= (2026-11-25), and the rasterizer (2026-11-26), § Later:
-   vector symbols.
+   in =Symbols= (2026-11-25), the rasterizer (2026-11-26), and vector
+   markers on the GPU by the atlas route, as the renderer's looks
+   (2026-11-26), § Later: vector symbols and § OPEN QUESTIONS 7. Next:
+   vector patterns, =<symbol>= output, =Symbol::vector_from_svg=.
 
 ** CHECKS
 - *Packing*: unit tests in =symbol.rs=. Ids stay stable across adds and a
@@ -1083,7 +1104,20 @@ Ruled out:
     0.5 to 0.9 ms natively and 0.9 in Chrome, the feathered 0.2 and 0.3.
     The feathered route draws each part across every point at once, so
     markers that overlap interleave their parts, and every vector marker
-    lies over the tile's pixel markers. A pattern built from data over a fill, seamless across tiles at
+    lies over the tile's pixel markers.
+  - /Looks/, 2026-11-26, the atlas route as built (=--check-vectors
+    out.png=, W in the browser): unit tests of the looks (drawn once,
+    kept while held, dropped once most are unheld and their ids given
+    again, drawn again under the same ids when a symbol changes, a fill's
+    alpha not part of a look). The same views as above, faded to half by
+    their fill's alpha: 51,746 channels drawn, each within 1 of halfway to
+    white, so every part fades alike; the same symbols set again draw the
+    same. The 2,500 pins, a draw, natively 0.31 to 0.41 ms, a mask pin
+    0.32 to 0.47; in Chrome's WebGL2 0.60 to 0.73, a mask pin 0.64 to 0.80.
+    The 42 classes: drawn fresh natively 0.5 to 0.9 ms, in Chrome 4 to 6
+    (16 the first time); restyled as they were natively 0.15 to 0.25, in
+    Chrome 0.3 to 0.5; faded, the same. The marker, pattern, state and dash
+    checks pass; picking a vector marker picks it, natively. A pattern built from data over a fill, seamless across tiles at
   z2 and z14 as the pixel pattern check is, and the same symbol as a
   marker; a palette rewrite recolours both. Hundreds of symbols added and
   replaced, as styling from data would, within the id limit.
