@@ -59,6 +59,7 @@ use crate::earcut::Earcut;
 use crate::grid::{TileFrame, TileGrid, TileId};
 use crate::sink::Sink;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 
 /// How finely a tile is prepared.
@@ -394,17 +395,44 @@ impl MeshBuilder {
     fn share_borders(&mut self) {
         let edges = std::mem::take(&mut self.ring_edges);
         // A line of the grid: its direction, primitive and pointing right
-        // (or up), and the cross product every point on it shares.
-        let mut lines: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
-        for (n, e) in edges.iter().enumerate() {
-            let [ux, uy] = direction(e.a, e.b);
-            lines.entry([ux, uy, ux * e.a[1] - uy * e.a[0]]).or_default().push(n);
+        // (or up), and the cross product every point on it shares. Each
+        // line's edges, in feed order, are `members[starts[l]..starts[l +
+        // 1]]`, a counting sort by line.
+        let mut ids: HashMap<[i64; 3], u32, BuildHasherDefault<GridHasher>> = HashMap::default();
+        let mut lines = Vec::new();
+        let line_of: Vec<u32> = edges
+            .iter()
+            .map(|e| {
+                let [ux, uy] = direction(e.a, e.b);
+                let line = [ux, uy, ux * e.a[1] - uy * e.a[0]];
+                *ids.entry(line).or_insert_with(|| {
+                    lines.push(line);
+                    lines.len() as u32 - 1
+                })
+            })
+            .collect();
+        let mut starts = vec![0; lines.len() + 1];
+        for &l in &line_of {
+            starts[l as usize + 1] += 1;
         }
-        // Each edge to split: its line, and the positions along it from its
-        // start to its end.
-        let mut plan: HashMap<usize, ([i64; 3], Vec<i64>)> = HashMap::new();
-        let mut ends = Vec::new();
-        for (&line, members) in &lines {
+        for l in 0..lines.len() {
+            starts[l + 1] += starts[l];
+        }
+        let mut members = vec![0; edges.len()];
+        let mut at = starts.clone();
+        for (n, &l) in line_of.iter().enumerate() {
+            members[at[l as usize]] = n;
+            at[l as usize] += 1;
+        }
+        // Each edge to split, by edge: its line, and the positions along it
+        // from its start to its end, a range of `cuts`. Its pieces are the
+        // stretches between, and each piece over a stretch another of its
+        // line's pieces covers later in feed order is paired with the next
+        // such one, as (edge, piece) and (edge, piece).
+        let mut plan: Vec<Option<([i64; 3], Range<usize>)>> = vec![None; edges.len()];
+        let (mut cuts, mut ends, mut pieces, mut pairs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (l, &line) in lines.iter().enumerate() {
+            let members = &members[starts[l]..starts[l + 1]];
             if members.len() < 2 {
                 continue;
             }
@@ -413,34 +441,56 @@ impl MeshBuilder {
             ends.extend(members.iter().flat_map(|&n| [along(edges[n].a), along(edges[n].b)]));
             ends.sort_unstable();
             ends.dedup();
+            pieces.clear();
             for &n in members {
                 let (ta, tb) = (along(edges[n].a), along(edges[n].b));
-                let inside = ends.iter().copied().filter(|&t| t > ta.min(tb) && t < ta.max(tb));
-                let mut cuts: Vec<i64> = std::iter::once(ta).chain(inside).chain(std::iter::once(tb)).collect();
-                if ta > tb {
-                    let last = cuts.len() - 1;
-                    cuts[1..last].reverse();
+                let from = ends.partition_point(|&t| t <= ta.min(tb));
+                let inside = &ends[from..ends.partition_point(|&t| t < ta.max(tb)).max(from)];
+                let start = cuts.len();
+                cuts.push(ta);
+                if ta < tb {
+                    cuts.extend_from_slice(inside);
+                } else {
+                    cuts.extend(inside.iter().rev());
                 }
-                plan.insert(edges[n].segment, (line, cuts));
+                cuts.push(tb);
+                for (j, w) in cuts[start..].windows(2).enumerate() {
+                    pieces.push(([w[0].min(w[1]), w[0].max(w[1])], n, j));
+                }
+                plan[n] = Some((line, start..cuts.len()));
             }
+            // Sorted, the pieces over a stretch are a run, in feed order.
+            pieces.sort_unstable();
+            pairs.extend(pieces.windows(2).filter(|w| w[0].0 == w[1].0).map(|w| ((w[0].1, w[0].2), (w[1].1, w[1].2))));
         }
-        if plan.is_empty() {
+        if plan.iter().all(Option::is_none) {
             return;
         }
 
         let old = std::mem::take(&mut self.mesh.outlines);
         let mut outlines = Vec::with_capacity(old.len());
-        let mut stretches: HashMap<[i64; 5], Vec<u32>> = HashMap::new();
-        let mut edge_of = edges.iter().map(|e| (e.segment, e)).collect::<HashMap<_, _>>();
+        // Each split edge's first piece, by its index among the new pairs.
+        let mut first = vec![0; edges.len()];
+        // The edges are in their segments' order: `next` is the next one's.
+        let mut next = 0;
         for (k, s) in old.chunks_exact(2).enumerate() {
-            let Some((line, cuts)) = plan.get(&k) else {
+            let n = next;
+            let planned = match edges.get(n) {
+                Some(e) if e.segment == k => {
+                    next += 1;
+                    plan[n].clone()
+                }
+                _ => None,
+            };
+            let Some((line, range)) = planned else {
                 outlines.extend_from_slice(s);
                 continue;
             };
-            let e = edge_of.remove(&k).unwrap();
+            let (e, cuts) = (&edges[n], &cuts[range]);
             let step = line[0] * line[0] + line[1] * line[1];
             let t0 = cuts[0];
             let mut from = s[0];
+            first[n] = outlines.len() / 2;
             for j in 1..cuts.len() {
                 let to = if j + 1 == cuts.len() {
                     s[1]
@@ -448,17 +498,13 @@ impl MeshBuilder {
                     let m = (cuts[j] - t0) / step;
                     self.split_vertex(s[0], e.a, [e.a[0] + m * line[0], e.a[1] + m * line[1]])
                 };
-                let stretch = [line[0], line[1], line[2], cuts[j - 1].min(cuts[j]), cuts[j - 1].max(cuts[j])];
-                stretches.entry(stretch).or_default().push((outlines.len() / 2) as u32);
                 outlines.extend_from_slice(&[from, to]);
                 from = to;
             }
         }
         self.mesh.partners = vec![Mesh::NO_PARTNER; outlines.len() / 2];
-        for pieces in stretches.values() {
-            for w in pieces.windows(2) {
-                self.mesh.partners[w[0] as usize] = w[1];
-            }
+        for ((n, j), (m, i)) in pairs {
+            self.mesh.partners[first[n] + j] = (first[m] + i) as u32;
         }
         self.mesh.outlines = outlines;
     }
@@ -493,6 +539,34 @@ fn gcd(mut a: i64, mut b: i64) -> i64 {
         (a, b) = (b, a % b);
     }
     a
+}
+
+/// A hasher for grid lines, much quicker than the standard one, which
+/// guards against keys chosen to collide: these come from the tile's own
+/// geometry. Multiplies and rotates, as rustc's FxHasher does.
+#[derive(Default)]
+struct GridHasher(u64);
+
+impl Hasher for GridHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.write_u64(u64::from_ne_bytes(word));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+
+    fn write_i64(&mut self, n: i64) {
+        self.write_u64(n as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 /// Appends `p` to the ring or line `buf[start..]`, unless it repeats the

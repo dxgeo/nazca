@@ -98,6 +98,7 @@ use crate::raster::{Band, Raster, RasterMesh};
 use crate::style::{Align, CLASSES, Colormap, DASH_LENGTHS, Palette, Pattern, Style, pattern_phase};
 use crate::symbol::{Kind, PADDING, Symbol, SymbolId, Symbols};
 use glow::HasContext;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
@@ -612,6 +613,11 @@ void main() {
 "#;
 
 const STENCIL_FS: &str = "void main() {}\n";
+
+/// The texture unit each sampler reads from, the same in every program
+/// that has it, set once as the program is linked: a draw binds its
+/// textures to these.
+const SAMPLERS: [(&str, i32); 8] = [("u_palette", 0), ("u_band", 0), ("u_state", 1), ("u_ramp", 1), ("u_table", 2), ("u_atlas", 3), ("u_looks", 4), ("u_drawn", 5)];
 
 /// A linked program and its uniforms' locations.
 struct Program {
@@ -1193,7 +1199,7 @@ impl Renderer {
         let gl = &gl.raw;
         let mut vertices = Vec::with_capacity(mesh.vertex_count() * VERTEX_BYTES);
         for (v, id) in mesh.vertices.chunks_exact(3).zip(&mesh.ids) {
-            vertices.extend_from_slice(&f32_bytes(v));
+            put_f32s(&mut vertices, v);
             vertices.extend_from_slice(&id.to_ne_bytes());
         }
         let line_count = mesh.outlines.len() / 2;
@@ -1202,14 +1208,14 @@ impl Renderer {
         let mut segment = |a: u32, b: u32, base: f32, partner: Option<usize>| {
             let v = &mesh.vertices;
             let (i, j) = (a as usize, b as usize);
-            segments.extend_from_slice(&f32_bytes(&[v[i * 3], v[i * 3 + 1], v[j * 3], v[j * 3 + 1], v[i * 3 + 2]]));
+            put_f32s(&mut segments, &[v[i * 3], v[i * 3 + 1], v[j * 3], v[j * 3 + 1], v[i * 3 + 2]]);
             segments.extend_from_slice(&mesh.ids[i].to_ne_bytes());
             let (class, id) = partner.map_or((-1.0, 0), |p| {
                 let pa = mesh.outlines[p * 2] as usize;
                 (v[pa * 3 + 2], mesh.ids[pa])
             });
             let offset = (mesh.distance(a) - base as f64) as f32;
-            segments.extend_from_slice(&f32_bytes(&[base, offset, class]));
+            put_f32s(&mut segments, &[base, offset, class]);
             segments.extend_from_slice(&id.to_ne_bytes());
         };
         // A run goes on while each segment starts where the last ended, its
@@ -1228,7 +1234,7 @@ impl Renderer {
         for &p in &mesh.points {
             segment(p, p, 0.0, None);
         }
-        let indices: Vec<u8> = mesh.fills.iter().flat_map(|i| i.to_ne_bytes()).collect();
+        let indices = u32_bytes(&mesh.fills);
         // SAFETY: every object is created and bound here; `buffer_data`
         // copies from slices that live for the whole call; the attribute
         // layouts match the bytes just written.
@@ -1295,14 +1301,14 @@ impl Renderer {
         let gl = &gl.raw;
         let (w, h) = (raster.width() as i32, raster.height() as i32);
         let (internal, format, ty, data, kind, nodata, linear) = match raster.band() {
-            Band::Categorical(v) => (glow::R8, glow::RED, glow::UNSIGNED_BYTE, v.to_vec(), 1, None, false),
+            Band::Categorical(v) => (glow::R8, glow::RED, glow::UNSIGNED_BYTE, Cow::Borrowed(v), 1, None, false),
             Band::Continuous { values, nodata } => {
-                (glow::R32F, glow::RED, glow::FLOAT, f32_bytes(values), 2, nodata, self.float_linear && nodata.is_none())
+                (glow::R32F, glow::RED, glow::FLOAT, Cow::Owned(f32_bytes(values)), 2, nodata, self.float_linear && nodata.is_none())
             }
-            Band::Rgba(v) => (glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE, v.to_vec(), 0, None, true),
+            Band::Rgba(v) => (glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE, Cow::Borrowed(v), 0, None, true),
         };
         let vertices = f32_bytes(&mesh.vertices);
-        let indices: Vec<u8> = mesh.triangles.iter().flat_map(|i| i.to_ne_bytes()).collect();
+        let indices = u32_bytes(&mesh.triangles);
         // SAFETY: as for `upload`; the texture data is exactly `w * h`
         // pixels of `format`/`ty` (checked by `Raster::new`), read with an
         // unpack alignment of 1 so rows need no padding.
@@ -1535,10 +1541,8 @@ impl Renderer {
             gl.uniform_matrix_4_f32_slice(p.u("u_post"), false, &IDENTITY);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(raster.texture));
-            gl.uniform_1_i32(p.u("u_band"), 0);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(colormap.texture));
-            gl.uniform_1_i32(p.u("u_ramp"), 1);
             gl.active_texture(glow::TEXTURE0);
             gl.uniform_1_i32(p.u("u_kind"), raster.kind);
             gl.uniform_2_f32(p.u("u_domain"), colormap.domain[0], colormap.domain[1]);
@@ -1575,7 +1579,6 @@ impl Renderer {
             if let Some(StateTest { first, count, mask, .. }) = state {
                 // SAFETY: sets uniforms of the program the caller bound.
                 unsafe {
-                    gl.uniform_1_i32(p.u("u_state"), 1);
                     gl.uniform_1_u32(p.u("u_state_first"), first);
                     gl.uniform_1_u32(p.u("u_state_count"), count);
                     gl.uniform_1_u32(p.u("u_state_mask"), mask);
@@ -1608,16 +1611,11 @@ impl Renderer {
             gl.use_program(Some(fill.program));
             gl.uniform_matrix_4_f32_slice(fill.u("u_matrix"), false, &matrix);
             gl.uniform_matrix_4_f32_slice(fill.u("u_post"), false, &post);
-            gl.uniform_1_i32(fill.u("u_palette"), 0);
             state_uniforms(gl, fill);
             match mode {
                 Mode::Pick { layer, .. } => gl.uniform_1_u32(fill.u("u_layer"), layer),
                 // Picking ignores patterns: a fill picks wherever it covers.
                 Mode::Screen | Mode::State(_) if !palette.patterns.is_empty() => {
-                    gl.uniform_1_i32(fill.u("u_table"), 2);
-                    gl.uniform_1_i32(fill.u("u_atlas"), 3);
-                    gl.uniform_1_i32(fill.u("u_looks"), 4);
-                    gl.uniform_1_i32(fill.u("u_drawn"), 5);
                     gl.uniform_2_f32(fill.u("u_viewport"), camera.size_px[0] as f32, camera.size_px[1] as f32);
                     let (s, c) = camera.bearing.sin_cos();
                     gl.uniform_2_f32(fill.u("u_turn"), c as f32, s as f32);
@@ -1632,7 +1630,6 @@ impl Renderer {
             gl.uniform_matrix_4_f32_slice(line.u("u_matrix"), false, &matrix);
             gl.uniform_matrix_4_f32_slice(line.u("u_post"), false, &post);
             gl.uniform_2_f32(line.u("u_viewport"), camera.size_px[0] as f32, camera.size_px[1] as f32);
-            gl.uniform_1_i32(line.u("u_palette"), 0);
             state_uniforms(gl, line);
             let min_half = match mode {
                 Mode::Screen | Mode::State(_) => 0.0,
@@ -1653,11 +1650,6 @@ impl Renderer {
                 gl.uniform_matrix_4_f32_slice(marker.u("u_matrix"), false, &matrix);
                 gl.uniform_matrix_4_f32_slice(marker.u("u_post"), false, &post);
                 gl.uniform_2_f32(marker.u("u_viewport"), camera.size_px[0] as f32, camera.size_px[1] as f32);
-                gl.uniform_1_i32(marker.u("u_palette"), 0);
-                gl.uniform_1_i32(marker.u("u_table"), 2);
-                gl.uniform_1_i32(marker.u("u_atlas"), 3);
-                gl.uniform_1_i32(marker.u("u_looks"), 4);
-                gl.uniform_1_i32(marker.u("u_drawn"), 5);
                 gl.uniform_1_f32(marker.u("u_min_half"), min_half);
                 state_uniforms(gl, marker);
                 if let Mode::Pick { layer, .. } = mode {
@@ -1885,7 +1877,8 @@ impl Picker {
 }
 
 fn program(gl: &glow::Context, header: &str, vs: &str, fs: &str, uniforms: &[&'static str]) -> Result<Program, String> {
-    // SAFETY: plain GL object creation and queries on handles created here.
+    // SAFETY: plain GL object creation, queries and uniforms on handles
+    // created here.
     unsafe {
         let program = gl.create_program()?;
         let mut shaders = Vec::new();
@@ -1909,7 +1902,12 @@ fn program(gl: &glow::Context, header: &str, vs: &str, fs: &str, uniforms: &[&'s
         }
         // A uniform the compiler optimised away has no location; setting it
         // through `None` is a no-op.
-        let uniforms = uniforms.iter().filter_map(|&n| gl.get_uniform_location(program, n).map(|l| (n, l))).collect();
+        let uniforms: HashMap<_, _> = uniforms.iter().filter_map(|&n| gl.get_uniform_location(program, n).map(|l| (n, l))).collect();
+        gl.use_program(Some(program));
+        for (name, unit) in SAMPLERS {
+            gl.uniform_1_i32(uniforms.get(name), unit);
+        }
+        gl.use_program(None);
         Ok(Program { program, uniforms })
     }
 }
@@ -1958,10 +1956,13 @@ fn state_texels(flags: &[u8]) -> Vec<u8> {
 /// A symbol is its id + 1, and a look too, so 0 is none and a default style
 /// is all zeros; an `f32` holds every id exactly.
 fn palette_texels(palette: &Palette, looks: &[[f32; 4]]) -> Vec<u8> {
-    let s = palette.styles();
-    (0..PALETTE_ROWS as usize)
-        .flat_map(|row| s.iter().zip(looks).flat_map(move |(s, look)| f32_bytes(&if row == 7 { *look } else { palette_texel(s, row) })))
-        .collect()
+    let mut texels = Vec::with_capacity(PALETTE_ROWS as usize * CLASSES * 16);
+    for row in 0..PALETTE_ROWS as usize {
+        for (s, look) in palette.styles().iter().zip(looks) {
+            put_f32s(&mut texels, &if row == 7 { *look } else { palette_texel(s, row) });
+        }
+    }
+    texels
 }
 
 /// One class's texel in `row` of the palette.
@@ -2014,7 +2015,25 @@ fn symbol_table_texels(symbols: &Symbols) -> (usize, Vec<u8>) {
 }
 
 fn f32_bytes(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|f| f.to_ne_bytes()).collect()
+    let mut bytes = Vec::with_capacity(4 * v.len());
+    put_f32s(&mut bytes, v);
+    bytes
+}
+
+fn u32_bytes(v: &[u32]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(4 * v.len());
+    for i in v {
+        bytes.extend_from_slice(&i.to_ne_bytes());
+    }
+    bytes
+}
+
+/// Appends `v`'s bytes to `bytes`, with no allocation of its own, as
+/// packing a mesh does for every vertex and segment.
+fn put_f32s(bytes: &mut Vec<u8>, v: &[f32]) {
+    for f in v {
+        bytes.extend_from_slice(&f.to_ne_bytes());
+    }
 }
 
 #[cfg(test)]

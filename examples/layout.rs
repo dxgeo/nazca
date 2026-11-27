@@ -2,7 +2,7 @@
 //! 6): one view, no tiles and no cache, prepared at print resolution, the
 //! same pipeline the interactive spikes run.
 //!
-//!   cargo run -p nazca --features mlt --example layout -- out.svg [--bearing 20]
+//!   cargo run -p nazca --features mlt,symbols --example layout -- out.svg [--bearing 20]
 //!
 //! Two layers on an 8 x 6 inch page at 150 dpi: an MLT basemap tile
 //! for Massachusetts (decoded by nazca's `mlt` feature) under the WKB

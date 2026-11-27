@@ -92,7 +92,7 @@ std::fs::write("map.svg", svg.finish())?;
 `examples/layout.rs` does the same on a page with two layers: an MLT
 basemap tile under Massachusetts counties.
 
-    cargo run --features mlt --example layout -- out.svg --bearing 20
+    cargo run --features mlt,symbols --example layout -- out.svg --bearing 20
 
 ### An interactive map
 

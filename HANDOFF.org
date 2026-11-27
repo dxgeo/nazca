@@ -133,6 +133,26 @@ the runs and numbers.
   know: drawn once into pixels at each size and colours, a size on a zoom
   curve rounded, strokes round, what =vector_from_svg= refuses, exact in a
   layout, the caps. The spike's vector options in its run section.
+- *A performance sweep*, 2026-11-27, every mesh, image and check result
+  the same as before (meshes compared by checksum over the US counties at
+  z3, z5 and z7; the spike's screenshots byte for byte; every native check,
+  and T, W and X in Chrome):
+  - /=MeshBuilder::finish=/, matching shared borders, 2.5 to 3.5 times
+    quicker: edges grouped by grid line through a counting sort keyed by
+    a quick hasher of its own, each edge's cuts by binary search where a
+    filter scanned every end on its line, and pieces paired within their
+    line. The counties' 16 tiles at z3 (the ignored test) in 11.8 ms, from
+    24.4.
+  - /=Renderer::upload=/ packs vertices and segments with no allocation
+    each, 4.5 times quicker; a palette's texels likewise; a raster's byte
+    band uploads borrowed, not copied.
+  - /The samplers' texture units/ are set once as each program links, not
+    on every draw.
+  - /A vector look's strokes/ are measured by squared distance, one square
+    root a pixel: a 24-pixel stroked pin draws in 7 µs, from 30.
+  - /The layout example/ needs =symbols= too (its =spike/data.rs= reads
+    SVG since step 5): =--features mlt,symbols=, in =Cargo.toml=, its
+    docs and the README.
 
 ** NEXT SESSION
 - *Step 7, vector symbols*, in 0.3.0 before the pull request merges
@@ -156,6 +176,12 @@ the runs and numbers.
   plans/todo.org.
 
 ** ALSO OPEN
+- *No check for rasters.* The spike draws one (=--raster=) but checks
+  nothing of it: a =--check-raster= reading the framebuffer, as the
+  others do, would check a categorical band exact per class, a
+  continuous one along its ramp with =nodata= and NaN clear, opacity,
+  an RGBA band, a raster split over two tiles against it whole, a warped
+  mesh, and a pan.
 - *Darker dots at a translucent line's vertices.* Each segment's round end
   overlaps the next one's, so the line blends twice there. This is a known
   limit, in plans/rendering.org § BACKENDS, from before this branch and

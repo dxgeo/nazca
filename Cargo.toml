@@ -63,7 +63,7 @@ required-features = ["mvt", "mlt"]
 
 [[example]]
 name = "layout"
-required-features = ["mlt"]
+required-features = ["mlt", "symbols"]
 
 [[example]]
 name = "spike"

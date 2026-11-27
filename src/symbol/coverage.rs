@@ -129,13 +129,15 @@ fn edge(acc: &mut [f64], stride: usize, w: usize, h: usize, p: [f64; 2], q: [f64
         return;
     }
     // Cut where it crosses either side, so each piece is inside or out.
-    let mut ts = vec![0.0, 1.0];
+    let (mut ts, mut n) = ([0.0, 1.0, 1.0, 1.0], 2);
     for side in [0.0, w as f64] {
         let t = (side - p[0]) / (q[0] - p[0]);
         if t > 0.0 && t < 1.0 {
-            ts.push(t);
+            ts[n] = t;
+            n += 1;
         }
     }
+    let ts = &mut ts[..n];
     ts.sort_by(f64::total_cmp);
     let at = |t: f64| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
     for k in 1..ts.len() {
@@ -191,7 +193,8 @@ fn piece(acc: &mut [f64], stride: usize, h: usize, p: [f64; 2], q: [f64; 2]) {
 }
 
 /// How much of each pixel lies within `half` of `paths`' segments, each
-/// closed one back to its start, a lone point a dot.
+/// closed one back to its start, a lone point a dot. The nearest is found by
+/// squared distance, one square root a pixel.
 fn stroke_coverage(coverage: &mut [f64], w: usize, h: usize, paths: &[Vec<[f64; 2]>], closed: &[bool], half: f64) {
     let mut near = vec![f64::INFINITY; w * h];
     let reach = half + 1.0;
@@ -214,15 +217,15 @@ fn stroke_coverage(coverage: &mut [f64], w: usize, h: usize, paths: &[Vec<[f64; 
                 for x in xs..xe {
                     let (px, py) = (x as f64 + 0.5 - a[0], y as f64 + 0.5 - a[1]);
                     let t = if length2 > 0.0 { ((px * ux + py * uy) / length2).clamp(0.0, 1.0) } else { 0.0 };
-                    let d = (px - t * ux).hypot(py - t * uy);
+                    let (dx, dy) = (px - t * ux, py - t * uy);
                     let cell = &mut near[y * w + x];
-                    *cell = cell.min(d);
+                    *cell = cell.min(dx * dx + dy * dy);
                 }
             }
         }
     }
     for (c, d) in coverage.iter_mut().zip(near) {
-        *c = (half + 0.5 - d).clamp(0.0, 1.0);
+        *c = (half + 0.5 - d.sqrt()).clamp(0.0, 1.0);
     }
 }
 
