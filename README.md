@@ -293,9 +293,10 @@ do (`style::interpolate`), on MapLibre's zoom (`TileGrid::fractional_level`).
 
 -   **No text.** Labels, and their placement and collision, are not drawn yet,
     and an SVG symbol's text is dropped.
--   **Symbols are images.** One drawn much larger or smaller than its pixels
-    blurs or shimmers, and is added again at another size. Symbols drawn as
-    vector shapes are planned.
+-   **Pixel symbols are images.** One drawn much larger or smaller than its
+    pixels blurs or shimmers, and is added again at another size. A vector
+    symbol (`Symbol::from_vector`) is drawn as a marker at its class's size;
+    vector patterns, and vector symbols in SVG output, are not drawn yet.
 -   **No raster output.** The SVG backend does not write rasters, and there is
     no CPU rasterizer for PNG layouts.
 -   **Flat maps only.** A globe is planned; v1 is designed so it is not

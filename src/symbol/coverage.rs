@@ -1,6 +1,7 @@
 //! Vector symbols drawn into pixels (`../../plans/custom-symbols.org` §
-//! OPEN QUESTIONS 7), standard library only: what a pattern samples from
-//! the atlas, and what [`crate::Symbol::rasterize`] hands an embedder.
+//! OPEN QUESTIONS 7), standard library only: the GPU's looks, which it
+//! draws vector markers from, what a pattern will sample from the atlas,
+//! and what [`crate::Symbol::rasterize`] hands an embedder.
 //!
 //! - *A fill's coverage is exact area*: each edge adds, to every pixel of
 //!   each row it crosses, the share of the pixel to its right, signed by

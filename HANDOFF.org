@@ -13,7 +13,8 @@ Step 7, vector symbols, joins 0.3.0 (decided 2026-11-25), so the pull
 request waits for it:
 
 - *Step 0*: nazca's own =gl::Context=.
-- *Step 1*: symbols, the atlas and the 256 x 7 palette.
+- *Step 1*: symbols, the atlas and the 256 x 7 palette (8 rows since step
+  7's looks).
 - *Step 2*: markers, on screen, in picks and in SVG from pixels. Their SVG
   markup moved to step 5 (§ OPEN QUESTIONS 8).
 - *Step 3*: dashes, and a border two polygons share drawn once, by the
@@ -65,7 +66,8 @@ the runs and numbers.
 - *Step 7's first part, shapes*, built 2026-11-25 as =symbol::vector=:
   =Vector=, =Part= (=Part::path=, =Part::geometry=), =Paint=, =FillRule=
   and =Geometry=, the =Sink=; the strict path-data parser, flattening by
-  Wang's formula, a fill's polygons from how its subpaths nest, the caps
+  Wang's formula, a fill's polygons from how its subpaths nest (deleted
+  2026-11-26 with the feathered route), the caps
   (=MAX_PARTS= 64, =MAX_VERTICES= 16,384) and =Vector::facets=. 27,088
   icons of nine public sets counted (§ CHECKS, /Vector symbols, from data
   and SVG/): 25,576 accepted, about 1% of them filling subpaths that
@@ -77,8 +79,9 @@ the runs and numbers.
   third kind, =Kind::Vector=, which =Symbols::add= keeps to vector symbols;
   an id from the same count and no atlas space (=Symbols::rect= and
   =iter='s rectangle =None=); =sharp_px= unlimited, so =Palette::blurred=
-  never names one, and =check_reach= measuring it by its box. The GPU and
-  the SVG writer draw nothing for it yet.
+  never names one, and =check_reach= measuring it by its box. The GPU
+  draws it as a marker since its looks (below); the SVG writer and
+  patterns draw nothing for it yet.
 - *The rasterizer*, 2026-11-26, =symbol::coverage=: fills by exact area,
   so crossings fill under either rule, strokes and dots by distance, parts
   laid in order; =Symbol::rasterize= hands it to an embedder. Within 2
@@ -98,8 +101,9 @@ the runs and numbers.
   look lands on whole pixels. The fill's alpha fades the whole marker
   (user decision), so fading draws nothing. Checked natively and in
   Chrome's WebGL2 (=--check-vectors out.png=, W; § CHECKS, /Looks/).
-  Vector patterns still draw nothing; =Part::flatten= and =structure=,
-  for a feathered fill's polygons, are now drawn from by nothing.
+  Vector patterns still draw nothing. The fill structure the feathered
+  route triangulated (=structure=, the crossing search) is deleted (user
+  decision); =Part::outline= is now =Part::flatten=, the one flattening.
 
 ** NEXT SESSION
 - *Step 7, vector symbols*, in 0.3.0 before the pull request merges

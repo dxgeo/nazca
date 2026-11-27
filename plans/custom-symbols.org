@@ -202,6 +202,8 @@ Measured against =src/= at 0.2.1:
   changes with no mesh touched. An id is written as id + 1, so 0 is no
   marker or no pattern and a class left at =Style::default()= is all zeros
   and draws nothing, as now; an =f32= holds every =u16= exactly.
+  Step 7 adds an eighth (2026-11-26): the class's look, its id + 1
+  (§ OPEN QUESTIONS 7).
 - *=GpuSymbols= is the atlas on the GPU*: an =RGBA8= texture with mipmaps,
   and an =RGBA32F= table of each id's rectangle in it. Adding a symbol
   re-uploads both. A palette names symbols by id, not by rectangle, so a
@@ -459,7 +461,15 @@ It also lets an embedder build symbols from data rather than images.
   /slot/: the class's =fill= or =line= colour, read from the palette at draw
   time. A stroke has a width in box units. So one pin serves every class's
   colour while its glyph stays white, and restyling a class recolours its
-  markers with no symbol prepared again.
+  markers with no symbol prepared again. As built (2026-11-26, § OPEN
+  QUESTIONS 7), slots are read when a palette draws its looks, the =Fill=
+  slot opaque, and the fill's alpha fades the whole marker as the GPU
+  draws it.
+- The next four, written for a route that draws the shapes on the GPU,
+  went with it (§ OPEN QUESTIONS 7, decided 2026-11-26): a vector marker is
+  drawn into pixels as a look, so it is neither triangulated, instanced nor
+  thinned, and picks where its look is at least half opaque, as a pixel
+  marker does. They stand as written for the record.
 - *Drawn with what nazca already has*: fills triangulated by =earcut= under
   the fill rule, strokes as segments in the line program, round ended. A
   stroke-based icon set (lines of one width with round ends) maps onto the
@@ -505,7 +515,8 @@ It also lets an embedder build symbols from data rather than images.
   made panning and zooming visibly slower in Chromium on macOS, likely
   because a canvas in device pixels holds four samples of each, resolved
   every frame. So a vector symbol smooths its own edges, one of two ways
-  (§ OPEN QUESTIONS 7):
+  (§ OPEN QUESTIONS 7), the second chosen 2026-11-26 and built as the
+  renderer's looks:
   - /A feathered outline/: the fill's triangles plus a one-pixel
     antialiased outline of the same rings in the line program, as polygon
     outlines are drawn now. Drawn across the edge, its inner half lies over
@@ -581,6 +592,9 @@ Built 2026-11-25 and 26, step 7's first parts, as =symbol::vector= and
   not the other, an exterior or a hole. Nested subpaths running the same
   way under =NonZero= bound nothing. Subpaths that cross are an error for
   now, naming them, until the route § OPEN QUESTIONS 7 settles fills them.
+  Deleted 2026-11-26 (user decision) with the feathered route it was for:
+  the rasterizer fills subpaths by the rule as they are, crossings and
+  all.
 - *The caps*: =MAX_PARTS= 64 and =MAX_VERTICES= 16,384, measured
   (§ CHECKS): the icons counted hold at most 22 parts and 1,874 vertices a
   part at 256 pixels, about 5,300 at 2,048.
@@ -594,10 +608,12 @@ Built 2026-11-25 and 26, step 7's first parts, as =symbol::vector= and
   without limit, so =Palette::blurred= never names it, and
   =Palette::check_reach= measures it by its box. It draws within its box,
   as a pixel symbol does within its image and SVG's =<symbol>= does. The
-  GPU and the SVG writer draw nothing for it yet.
+  GPU draws it as a marker by its looks (2026-11-26); the SVG writer draws
+  nothing for it yet, nor does a pattern.
 - *A coverage rasterizer*, built 2026-11-26 (=symbol::coverage=, standard
   library only), since a vector pattern samples the atlas whichever route
-  § OPEN QUESTIONS 7 takes for markers: a fill's coverage as exact area,
+  § OPEN QUESTIONS 7 takes for markers, and the route it took draws
+  markers' looks with it too: a fill's coverage as exact area,
   each edge adding the share of each pixel right of it and a running sum
   along the row the winding, read by the fill rule, so crossing subpaths
   fill as SVG fills them; a stroke's as distance, round ends and joins and
@@ -1057,6 +1073,9 @@ Ruled out:
     25,576. Refused: 1,510 of Phosphor's duotone, for a group's opacity
     (the duotone layer); one of tabler's outline, the same; one of
     heroicons' outline, a stroke not round.
+  - /Crossing/ and /Rules differ/ were counted by the fill structure, since
+    deleted with the feathered route (§ OPEN QUESTIONS 7); =ad04fde= and
+    before count them. =icon_sets= counts the rest.
   - /Crossing/, of those accepted: 247 fill a subpath crossing itself and
     8 fill two that cross. 232 still cross flattened a hundred times finer,
     so the crossings are in the icons, not the flattening: a magnifier's
@@ -1139,7 +1158,10 @@ Ruled out:
   rasterized into the atlas, natively and in Chrome's and Safari's WebGL2
   with multisampling off: its edges against the pixel pin, no rim on the
   translucent part, the frame time of the 2,500-point grid as pins, and the
-  time a zoom curve on =point_size= costs the atlas route.
+  time a zoom curve on =point_size= costs the atlas route. Done 2026-11-26
+  natively and in Chrome (§ CHECKS, /Both routes/ and /Looks/); Safari is
+  the user's to run. The thinning and the click between a pin's parts went
+  with the route that drew shapes.
 - *Cost*: a frame of the 2,500-point grid as dots and as markers, and the
   mesh bytes and prepare time of a large line layer with and without
   distances (§ OPEN QUESTIONS 4); the counties' prepare time and segment

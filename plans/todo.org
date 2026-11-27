@@ -13,5 +13,6 @@ The v1 slice is built.
   type, step 1 built as custom-symbols' step 0; ships with 0.3.0.
 - [ ] [[file:custom-symbols.org][custom-symbols.org]] -- markers, dashes and
   pattern fills, steps 0 to 6 built with gl-context.org's step 1 as 0.3.0;
-  step 7, vector symbols, being built for 0.3.0 too, then merging, tagging and
+  step 7, vector symbols, being built for 0.3.0 too (their markers drawn on
+  the GPU; patterns, SVG output and =vector_from_svg= next), then merging, tagging and
   publishing it (../HANDOFF.org).
