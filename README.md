@@ -137,8 +137,10 @@ for &tile in &plan.draw {
 ```
 
 The native spike draws the Massachusetts counties in a window, and a click
-picks one and selects it. F shows every other county through a state, and
-`--svg out.svg` writes the view as an SVG:
+picks one and selects it. F shows every other county through a state, M
+and P cycle markers and patterns (`--markers vector` and `--patterns
+vector` open with vector symbols), and `--svg out.svg` writes the view as
+an SVG:
 
     cargo run --features gl,symbols --example spike
     cargo run --features gl,symbols --example spike -- --screenshot out.png
@@ -156,11 +158,12 @@ in Nazca.
 
 A style class can draw with images: a **marker** in place of a point's dot,
 a **dash** pattern on its lines and outlines, and a **pattern** repeated over
-its fill in place of the flat colour. A `Symbol` is an RGBA image, and a
-`Symbols` packs them into one atlas, each named by a `SymbolId`. A symbol is
-one of two kinds. A colour symbol is drawn as it is, its alpha multiplied by
-the class's fill alpha. A mask uses only its alpha, tinted by the class's
-fill colour, so one pin or one hatch serves every colour a palette gives it.
+its fill in place of the flat colour. A `Symbol` is an RGBA image, or shapes
+(vector symbols, below), and a `Symbols` packs the images into one atlas,
+each symbol named by a `SymbolId`. An image is one of two kinds. A colour
+symbol is drawn as it is, its alpha multiplied by the class's fill alpha. A
+mask uses only its alpha, tinted by the class's fill colour, so one pin or
+one hatch serves every colour a palette gives it.
 
 ```rust
 use nazca::symbol::Kind;
@@ -220,6 +223,68 @@ svg.symbols(&symbols);                  // or a layout's
     `Symbol::from_svg` made it, cleaned of scripts, styles and external
     references and its ids made unique, or else as a PNG. Markers are
     `<use>`s of it, patterns `<pattern>`s, and dashes `stroke-dasharray`.
+
+A **vector symbol** is shapes rather than pixels, so it is sharp at every
+size and can be built from data. It is a box, as an SVG `viewBox`, and up to
+64 parts drawn in order, each path data or geometry fed through a `Sink`.
+A part's fill and stroke are each none, a colour of its own, or a slot: the
+class's fill or line colour, so one pin takes every class's colour while its
+glyph stays white. It is held in the same `Symbols` under the same ids, so a
+`Marker` or a `Pattern` names either.
+
+```rust
+use nazca::symbol::{Geometry, Paint, Part, Vector};
+use nazca::{Sink, Symbol};
+
+// A pin: its body in the class's fill, outlined in its line colour, and a
+// white dot fed as geometry, as an embedder's own data would be.
+let mut body = Part::path("M16 46.5 3.2 22.9A14.5 14.5 0 1 1 28.8 22.9Z")?;
+body.stroke = Paint::Line;
+body.stroke_width = 1.5;
+let mut dot = Geometry::new();
+dot.point([16.0, 16.0]);
+let mut dot = Part::geometry(dot)?;
+dot.stroke = Paint::Colour([1.0; 4]);
+dot.stroke_width = 11.0;
+let mut pin = Symbol::from_vector(Vector::new([0.0, 0.0, 32.0, 48.0], vec![body, dot])?);
+pin.anchor = [0.5, 46.5 / 48.0];
+let pin = symbols.add(pin)?;
+// Or an icon's SVG (feature `symbols`), its currentColor the fill slot.
+let star = symbols.add(Symbol::vector_from_svg(STAR_SVG)?)?;
+```
+
+-   **Drawn once into pixels.** The GPU backend draws each vector symbol a
+    class uses into an atlas of its own, at the class's size and in its
+    colours, the first time a palette asks for it: a marker at its
+    `point_size`, a pattern at its `repeat` rounded to whole pixels. It
+    then draws as cheaply as a pixel marker. A palette that asks again for
+    a size and colours already drawn draws nothing, nor does fading a
+    class, since the fill's alpha fades the whole symbol as it does a
+    colour symbol's. A new size or colour costs tens of microseconds an
+    icon natively, a few times that in a browser. A `point_size` on a zoom curve draws again at each size it
+    passes through, so round it to a few sizes. Upright, a vector marker
+    lands on whole pixels, so it shows exact coverage and moves a pixel at
+    a time.
+-   **Strokes** have round ends and joins, and a point, or a subpath of no
+    length, is a dot the stroke's width across. Path data fills by its
+    `fill_rule`, crossing subpaths included; geometry's polygons say
+    which rings are holes.
+-   **From SVG.** `Symbol::vector_from_svg` reads any SVG made only of paths
+    with solid fills and round strokes, through the same `usvg` as
+    `Symbol::from_svg`, transforms and styles applied. What else it holds
+    is refused by name: gradients, clip paths, masks, filters, a group's
+    opacity, images, text, strokes dashed or not round. `Symbol::from_svg`
+    draws those as pixels.
+-   **In a layout** a vector symbol is written as its shapes, once for each
+    class's colours: path data as it was handed in, geometry with every
+    vertex. So it is exact at any print size, as long as geometry's curves
+    were fed finely enough; `Vector::facets` names the parts that would
+    show facets at a given size.
+-   **Limits.** At most 64 parts a symbol and 16,384 vertices a part, its
+    curves flattened at the size drawn, each an error naming the part, so a
+    symbol built from data can't grow without bound. `Symbol::rasterize`
+    draws one into a colour symbol, for a legend or a canvas of the
+    embedder's own.
 
 ### Vector tiles
 
@@ -294,10 +359,8 @@ do (`style::interpolate`), on MapLibre's zoom (`TileGrid::fractional_level`).
 -   **No text.** Labels, and their placement and collision, are not drawn yet,
     and an SVG symbol's text is dropped.
 -   **Pixel symbols are images.** One drawn much larger or smaller than its
-    pixels blurs or shimmers, and is added again at another size. A vector
-    symbol (`Symbol::from_vector`) is drawn as a marker at its class's
-    size and as a pattern at its repeat, and written to SVG as its
-    shapes.
+    pixels blurs or shimmers, and is added again at another size, or made a
+    vector symbol, which stays sharp.
 -   **No raster output.** The SVG backend does not write rasters, and there is
     no CPU rasterizer for PNG layouts.
 -   **Flat maps only.** A globe is planned; v1 is designed so it is not

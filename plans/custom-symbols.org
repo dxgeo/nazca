@@ -36,8 +36,8 @@ decided 2026-11-26 (user decision, § OPEN QUESTIONS 7) after both routes
 were built and compared, as looks the renderer holds for every palette
 (built 2026-11-26), and vector patterns the same way, a look at the
 repeat (2026-11-27). SVG output writes them as their shapes, and
-=Symbol::vector_from_svg= reads them from SVG (both 2026-11-27); the
-README and release notes are next. § STEPS builds one kind of
+=Symbol::vector_from_svg= reads them from SVG (both 2026-11-27), and the
+README covers them; the release notes are next. § STEPS builds one kind of
 symbol at a time. Markers, dashes and pattern fills are three parts that
 share an atlas and a palette layout, so each can be built once the shared
 step is in.
@@ -952,8 +952,8 @@ Ruled out:
    (2026-11-26), § Later: vector symbols and § OPEN QUESTIONS 7, and
    vector patterns as looks at their repeat (2026-11-27, § Pattern fills),
    SVG output of their shapes (2026-11-27, § SVG output), and
-   =Symbol::vector_from_svg= (2026-11-27, § Later: vector symbols). Next:
-   the README and the release notes for them.
+   =Symbol::vector_from_svg= (2026-11-27, § Later: vector symbols), and
+   the README's part on them (2026-11-27). Next: the release notes.
 
 ** CHECKS
 - *Packing*: unit tests in =symbol.rs=. Ids stay stable across adds and a

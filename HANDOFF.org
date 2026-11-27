@@ -127,6 +127,12 @@ the runs and numbers.
   Drawn, within 1 of 255 on average of =resvg='s drawing; =icon_sets= now
   counts with it (25,575 of 27,088). The spike's star is read from SVG,
   its view byte-identical (§ CHECKS, /From SVG/).
+- *The README's vector symbols*, 2026-11-27: a part of § Symbols, the
+  pin built from path data and geometry and a star read from SVG
+  (type-checked and run against the API), and what an embedder needs to
+  know: drawn once into pixels at each size and colours, a size on a zoom
+  curve rounded, strokes round, what =vector_from_svg= refuses, exact in a
+  layout, the caps. The spike's vector options in its run section.
 
 ** NEXT SESSION
 - *Step 7, vector symbols*, in 0.3.0 before the pull request merges
@@ -136,9 +142,9 @@ the runs and numbers.
   markers and pattern fills; =Symbol::vector_from_svg= through =usvg=.
   Built: the shapes, vector symbols in =Symbols=, the rasterizer, vector
   markers on the GPU as looks, vector patterns as looks, SVG output of
-  their shapes, =vector_from_svg=. Next: the README's symbols section
-  and the release notes for them, and the spike in Safari's WebGL2 (run
-  by the user).
+  their shapes, =vector_from_svg=, the README. Next: the release notes
+  for them in the pull request's description, and the spike in Safari's
+  WebGL2 (run by the user).
 - *Merge* the pull request into =main= (the user's step).
 - *Tag* =v0.3.0= on =main=, its message the release notes in the pull
   request's description, as =v0.2.1='s tag carries its notes, and
