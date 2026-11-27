@@ -120,6 +120,13 @@ the runs and numbers.
   Chrome but for the markers' edges, the vector hatch closer than the
   pixel one; views without vector symbols write the same SVG as before
   (§ CHECKS, /SVG output/).
+- *=Symbol::vector_from_svg=*, 2026-11-27, behind =symbols=
+  (=symbol/vector_svg.rs=): any SVG of paths with solid fills and round
+  strokes through =usvg=, transforms applied, =currentColor= the fill
+  slot (found by reading under two colours), the rest refused by name.
+  Drawn, within 1 of 255 on average of =resvg='s drawing; =icon_sets= now
+  counts with it (25,575 of 27,088). The spike's star is read from SVG,
+  its view byte-identical (§ CHECKS, /From SVG/).
 
 ** NEXT SESSION
 - *Step 7, vector symbols*, in 0.3.0 before the pull request merges
@@ -129,8 +136,9 @@ the runs and numbers.
   markers and pattern fills; =Symbol::vector_from_svg= through =usvg=.
   Built: the shapes, vector symbols in =Symbols=, the rasterizer, vector
   markers on the GPU as looks, vector patterns as looks, SVG output of
-  their shapes. Next: =vector_from_svg=, the spike's look and checks,
-  natively and in Chrome's and Safari's WebGL2 (Safari run by the user).
+  their shapes, =vector_from_svg=. Next: the README's symbols section
+  and the release notes for them, and the spike in Safari's WebGL2 (run
+  by the user).
 - *Merge* the pull request into =main= (the user's step).
 - *Tag* =v0.3.0= on =main=, its message the release notes in the pull
   request's description, as =v0.2.1='s tag carries its notes, and

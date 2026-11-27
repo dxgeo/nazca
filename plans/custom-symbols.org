@@ -35,8 +35,9 @@ markers are drawn. The GPU draws vector markers by the atlas route,
 decided 2026-11-26 (user decision, § OPEN QUESTIONS 7) after both routes
 were built and compared, as looks the renderer holds for every palette
 (built 2026-11-26), and vector patterns the same way, a look at the
-repeat (2026-11-27). SVG output writes them as their shapes
-(2026-11-27); =Symbol::vector_from_svg= is next. § STEPS builds one kind of
+repeat (2026-11-27). SVG output writes them as their shapes, and
+=Symbol::vector_from_svg= reads them from SVG (both 2026-11-27); the
+README and release notes are next. § STEPS builds one kind of
 symbol at a time. Markers, dashes and pattern fills are three parts that
 share an atlas and a palette layout, so each can be built once the shared
 step is in.
@@ -572,7 +573,18 @@ past the size it was drawn at, or is built from data. Decided 2026-11-25
   fills and strokes, refusing the rest by name; it stays a pixel symbol
   through =Symbol::from_svg=. The hand-written path-data parser stays, for
   the default build. Ruled out: path data only, which makes an embedder
-  extract it from icon files itself.
+  extract it from icon files itself. Built 2026-11-27
+  (=symbol::vector_svg=): each path a part of path data in the root's
+  units, its transform applied and a stroke's width scaled by it, the
+  root's size the box; a stroke drawn before its fill (=paint-order=) two
+  parts. Refused by name: a gradient or pattern, a clip path, a mask, a
+  filter, a group's opacity or blend mode, an image, text, a dashed
+  stroke, one not round, and one under a transform that stretches or
+  skews it, which no width describes. =currentColor= is the class's fill
+  slot, as a mask's takes the fill through =from_svg=, so one icon serves
+  every class's colour; found by reading the markup under two =color=s
+  and seeing which paints change, so no colour an icon uses is mistaken
+  for it, and refused painted translucent, the slot being opaque.
 
 Built 2026-11-25 and 26, step 7's first parts, as =symbol::vector= and
 =symbol::coverage=, standard library only:
@@ -939,8 +951,9 @@ Ruled out:
    markers on the GPU by the atlas route, as the renderer's looks
    (2026-11-26), § Later: vector symbols and § OPEN QUESTIONS 7, and
    vector patterns as looks at their repeat (2026-11-27, § Pattern fills),
-   and SVG output of their shapes (2026-11-27, § SVG output). Next:
-   =Symbol::vector_from_svg=.
+   SVG output of their shapes (2026-11-27, § SVG output), and
+   =Symbol::vector_from_svg= (2026-11-27, § Later: vector symbols). Next:
+   the README and the release notes for them.
 
 ** CHECKS
 - *Packing*: unit tests in =symbol.rs=. Ids stay stable across adds and a
@@ -1103,7 +1116,11 @@ Ruled out:
   - /Accepted/, holding only paths with solid fills and round strokes:
     25,576. Refused: 1,510 of Phosphor's duotone, for a group's opacity
     (the duotone layer); one of tabler's outline, the same; one of
-    heroicons' outline, a stroke not round.
+    heroicons' outline, a stroke not round. Counted again 2026-11-27 by
+    =vector_from_svg= itself, which =icon_sets= now calls: 25,575, the
+    same refused and one of bootstrap's more, for =currentColor= painted
+    translucent; at most 21 parts (tabler's outline), counted as parts
+    rather than =usvg='s paths.
   - /Crossing/ and /Rules differ/ were counted by the fill structure, since
     deleted with the feathered route (§ OPEN QUESTIONS 7); =ad04fde= and
     before count them. =icon_sets= counts the rest.
@@ -1185,6 +1202,22 @@ Ruled out:
     sharper. The vector marker check still passes in both. Still to
     check: hundreds of symbols added and replaced, as styling from data
     would, within the id limit.
+  - /From SVG/, 2026-11-27: unit tests in =symbol/vector_svg.rs=. A
+    group's transform applied to its path data, the root's size the box,
+    =evenodd= kept, =currentColor= the fill slot in a fill and a stroke,
+    a stroke's opacity kept and its width scaled, =paint-order= stroke two
+    parts, a hidden path dropped. Each refusal named alone (a gradient of
+    two stops, since =usvg= makes one of a single stop a colour, a clip
+    path, group opacity, a dash, caps not round, a stretched stroke,
+    translucent =currentColor=, an image), two together named once each
+    and sorted, markup =usvg= can't parse an error; a turned and scaled
+    stroke accepted, its width scaled. Drawn by the rasterizer at 24 and 64
+    pixels against =resvg='s drawing of the same markup (=from_svg=): a
+    pin with a hole, a stroked icon in =currentColor=, a turned evenodd
+    star over a translucent disc; on average 0.13 to 0.94 of 255 apart,
+    single edge pixels up to 70. The spike's star now read from SVG draws
+    the vector check's view byte-identical to the star built from path
+    data; the vector check passes natively and in Chrome's WebGL2.
   - /SVG output/, 2026-11-27: a unit test in =svg.rs= of a pin of path
     data (=evenodd=, the fill slot, a line-slot outline) and geometry (a
     translucent square with a hole, a point), and a 10 by 3 pattern: one

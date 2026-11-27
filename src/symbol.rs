@@ -25,7 +25,9 @@
 //!
 //! A vector symbol ([`Symbol::from_vector`], [`vector`]) is shapes rather
 //! than pixels, so it stays sharp at any size; it is held under the same ids
-//! and takes no atlas space. Like a pixel symbol within its image, it draws
+//! and takes no atlas space. With the `symbols` feature,
+//! `Symbol::vector_from_svg` reads one from SVG markup that holds only
+//! paths with solid fills and round strokes. Like a pixel symbol within its image, it draws
 //! within its box.
 //!
 //! [`Symbols`] holds them by [`SymbolId`] and packs the pixel symbols into
@@ -52,6 +54,8 @@ use std::collections::BTreeMap;
 
 mod coverage;
 pub mod vector;
+#[cfg(feature = "symbols")]
+mod vector_svg;
 pub use vector::{FillRule, Geometry, Paint, Part, Vector};
 
 /// The largest atlas side, in pixels: WebGL2's guaranteed texture size.
@@ -206,6 +210,24 @@ impl Symbol {
         let svg = tree.to_string(&write).trim_end().to_string();
         let body = Body::Pixels { width: pw, height: ph, pixels: pixels.collect() };
         Ok(Symbol { body, scale, anchor: [0.5, 0.5], kind, markup: Some(Markup { svg, size: [w, h] }) })
+    }
+
+    /// A vector symbol read from SVG `markup` through `usvg`, anchored at
+    /// its centre: each path a part of path data in the root's units, its
+    /// transform applied, the root's size its box, and `currentColor` the
+    /// class's fill slot. An error naming what it holds that a vector
+    /// symbol can't draw (a gradient, a clip path or mask, a filter, a
+    /// group's opacity, a stroke not round or dashed, an image, text), which
+    /// [`Symbol::from_svg`] draws as pixels instead; for markup `usvg`
+    /// can't parse; or past [`vector::MAX_PARTS`] parts. A stroke's width
+    /// scales with its transform, which may turn or scale it but not stretch
+    /// or skew it, and its caps and joins are round. `currentColor` is found
+    /// by reading the markup under two colours, so no colour an icon uses is
+    /// mistaken for it, and painted translucent it is refused, the slot
+    /// being opaque.
+    #[cfg(feature = "symbols")]
+    pub fn vector_from_svg(markup: &str) -> Result<Symbol, String> {
+        vector_svg::read(markup).map(Symbol::from_vector).map_err(|e| e.to_string())
     }
 
     /// Its image's width in pixels; 0 for a vector symbol.

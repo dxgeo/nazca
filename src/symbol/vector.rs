@@ -7,8 +7,10 @@
 //!
 //! - *Path data*, an SVG `d` attribute, through [`Part::path`]: absolute and
 //!   relative `M L H V C S Q T A Z`, arcs converted to cubics. Nothing else
-//!   of SVG: markup that needs groups, transforms, styles, gradients or text
-//!   stays a pixel symbol. Parsed strictly, so data an SVG viewer would draw
+//!   of SVG: markup with groups, transforms or styles is read by
+//!   `Symbol::vector_from_svg` (the `symbols` feature), which resolves them
+//!   to path data through `usvg`, and markup with gradients or text stays
+//!   a pixel symbol. Parsed strictly, so data an SVG viewer would draw
 //!   up to its first error is refused here, and what is accepted holds only
 //!   numbers, command letters and separators, safe to write back out as it
 //!   was handed in.
@@ -892,17 +894,17 @@ mod tests {
     }
 
     /// § CHECKS, /Vector symbols, from data and SVG/: over public icon
-    /// sets, how many icons hold only what `Symbol::vector_from_svg` would
-    /// accept, and the parts and vertices the caps must allow, flattened at
-    /// 256 pixels.
+    /// sets, how many icons `Symbol::vector_from_svg` accepts and why it
+    /// refuses the rest, and the parts and vertices the caps must allow,
+    /// flattened at 256 pixels.
     /// `NAZCA_ICONS` names a file of lines `set<TAB>directory`; run with
     /// `cargo test --release --features symbols -- --ignored icon_sets`.
     #[cfg(feature = "symbols")]
     #[test]
     #[ignore]
     fn icon_sets() {
+        use crate::symbol::vector_svg::Unread;
         use std::collections::BTreeMap;
-        use usvg::tiny_skia_path::PathSegment;
         let list = std::fs::read_to_string(std::env::var("NAZCA_ICONS").expect("NAZCA_ICONS")).unwrap();
         let mut sets: BTreeMap<String, Vec<std::path::PathBuf>> = BTreeMap::new();
         for line in list.lines().filter(|l| !l.trim().is_empty()) {
@@ -914,99 +916,31 @@ mod tests {
                 }
             }
         }
-        let mut options = usvg::Options::default();
-        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
         println!("set\ticons\taccepted\tparts p99/max\tvertices p99/max\trefused by");
         for (set, files) in &sets {
             let mut accepted = 0;
             let (mut parts, mut vertices) = (Vec::new(), Vec::new());
-            let mut refused: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut refused: BTreeMap<String, usize> = BTreeMap::new();
             for file in files {
-                let Ok(tree) = usvg::Tree::from_str(&std::fs::read_to_string(file).unwrap(), &options) else {
-                    *refused.entry("unreadable").or_default() += 1;
-                    continue;
+                let vector = match crate::symbol::vector_svg::read(&std::fs::read_to_string(file).unwrap()) {
+                    Ok(vector) => vector,
+                    Err(Unread::Refused(why)) => {
+                        for w in why {
+                            *refused.entry(w.into()).or_default() += 1;
+                        }
+                        continue;
+                    }
+                    Err(Unread::Error(e)) => {
+                        *refused.entry(e).or_default() += 1;
+                        continue;
+                    }
                 };
-                let tolerance = FACET_PX * tree.size().width().max(tree.size().height()) as f64 / 256.0;
-                let mut why: Vec<&str> = Vec::new();
-                let mut paths = Vec::new();
-                let mut stack = vec![tree.root()];
-                while let Some(g) = stack.pop() {
-                    if g.clip_path().is_some() {
-                        why.push("clip path");
-                    }
-                    if g.mask().is_some() {
-                        why.push("mask");
-                    }
-                    if !g.filters().is_empty() {
-                        why.push("filter");
-                    }
-                    if g.opacity().get() < 1.0 {
-                        why.push("group opacity");
-                    }
-                    for node in g.children() {
-                        match node {
-                            usvg::Node::Group(g) => stack.push(g),
-                            usvg::Node::Path(p) => paths.push(p.clone()),
-                            usvg::Node::Image(_) => why.push("image"),
-                            usvg::Node::Text(_) => why.push("text"),
-                        }
-                    }
-                }
-                let mut most = 0;
-                for p in &paths {
-                    let solid = |paint: &usvg::Paint| matches!(paint, usvg::Paint::Color(_));
-                    if p.fill().is_some_and(|f| !solid(f.paint())) || p.stroke().is_some_and(|s| !solid(s.paint())) {
-                        why.push("gradient or pattern");
-                    }
-                    if let Some(s) = p.stroke() {
-                        if s.dasharray().is_some() {
-                            why.push("dashed stroke");
-                        }
-                        if s.linecap() != usvg::LineCap::Round || s.linejoin() != usvg::LineJoin::Round {
-                            why.push("stroke not round");
-                        }
-                    }
-                    let Some(data) = p.data().clone().transform(p.abs_transform()) else { continue };
-                    let mut subpaths: Vec<Subpath> = Vec::new();
-                    let mut cur = [0.0; 2];
-                    let xy = |p: usvg::tiny_skia_path::Point| [p.x as f64, p.y as f64];
-                    for seg in data.segments() {
-                        let seg = match seg {
-                            PathSegment::MoveTo(p) => {
-                                cur = xy(p);
-                                subpaths.push(Subpath { start: cur, segs: Vec::new(), closed: false });
-                                continue;
-                            }
-                            PathSegment::Close => {
-                                if let Some(s) = subpaths.last_mut() {
-                                    s.closed = true;
-                                }
-                                continue;
-                            }
-                            PathSegment::LineTo(p) => Seg::Line(xy(p)),
-                            PathSegment::QuadTo(c, p) => Seg::Quad(xy(c), xy(p)),
-                            PathSegment::CubicTo(c1, c2, p) => Seg::Cubic(xy(c1), xy(c2), xy(p)),
-                        };
-                        subpath(&mut subpaths, cur).push(seg);
-                        cur = match seg {
-                            Seg::Line(p) | Seg::Quad(_, p) | Seg::Cubic(_, _, p) => p,
-                        };
-                    }
-                    subpaths.retain(|s| !s.segs.is_empty());
-                    let mut left = usize::MAX;
-                    let flat: Vec<_> = subpaths.iter().map(|s| flatten_subpath(s, tolerance, &mut left).unwrap()).collect();
-                    most = most.max(flat.iter().map(Vec::len).sum::<usize>());
-                }
-                why.sort();
-                why.dedup();
-                for w in &why {
-                    *refused.entry(w).or_default() += 1;
-                }
-                if why.is_empty() {
-                    accepted += 1;
-                    parts.push(paths.len());
-                    vertices.push(most);
-                }
+                // Flattened at 256 pixels.
+                let tolerance = FACET_PX * vector.units_per_px(256.0);
+                let most = vector.parts().iter().map(|p| p.flatten(tolerance).unwrap().paths.iter().map(Vec::len).sum::<usize>()).max().unwrap_or(0);
+                accepted += 1;
+                parts.push(vector.parts().len());
+                vertices.push(most);
             }
             parts.sort();
             vertices.sort();

@@ -332,7 +332,8 @@ Design notes are in [plans/rendering.org](plans/rendering.org), the scope in
 -   **`symbol.rs`:** symbols and their atlas, and `Symbol::from_svg`
     (feature `symbols`); `symbol/vector.rs`, vector symbols' shapes and
     path data; `symbol/coverage.rs`, their rasterizer, which the GPU
-    backend draws vector markers and patterns with.
+    backend draws vector markers and patterns with; `symbol/vector_svg.rs`,
+    `Symbol::vector_from_svg` (feature `symbols`).
 -   **`raster.rs`:** raster bands and the meshes they are drawn over.
 -   **`gl.rs`:** the GPU backend (feature `gl`), the only module allowed
     `unsafe`.

@@ -300,12 +300,17 @@ pub fn icons() -> Icons {
     Icons { symbols, badge, arrow, pin, hatch, stipple, solid, quarters, pin_svg, badge_svg, pin_vector, star, house, hatch_vector, solid_vector, quarters_vector }
 }
 
+/// A star as SVG, its one subpath crossing itself, in `currentColor`: read
+/// as a vector symbol, in the class's fill.
+pub const STAR_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M12 1.5 18.5 21.5 1.5 9.1H22.5L5.5 21.5Z"/></svg>"#;
+
 /// The dark of the vector symbols' outlines.
 const INK: [f32; 4] = [0.1, 0.1, 0.15, 1.0];
 
 /// The vector symbols: the pin's head and point from [`PIN_SVG`], filled in
 /// the class's fill and outlined, its hole a white dot of geometry; a
-/// five-pointed star in the class's fill, one subpath crossing itself; and a
+/// five-pointed star in the class's fill, one subpath crossing itself,
+/// read from [`STAR_SVG`]; and a
 /// house, a white front and a door stroked in the class's line colour.
 fn vector_icons() -> [Symbol; 3] {
     let mut body = Part::path("M16 46.5 3.243 22.893A14.5 14.5 0 1 1 28.757 22.893Z").unwrap();
@@ -316,8 +321,7 @@ fn vector_icons() -> [Symbol; 3] {
     (dot.stroke, dot.stroke_width) = (Paint::Colour([1.0; 4]), 11.0);
     let mut pin = Symbol::from_vector(Vector::new([0.0, 0.0, 32.0, 48.0], vec![body, dot]).unwrap());
     pin.anchor = [0.5, (PIN.1 / PIN.0 as f64) as f32];
-    let star = Part::path("M12 1.5 18.5 21.5 1.5 9.1H22.5L5.5 21.5Z").unwrap();
-    let star = Symbol::from_vector(Vector::new([0.0, 0.0, 24.0, 24.0], vec![star]).unwrap());
+    let star = Symbol::vector_from_svg(STAR_SVG).unwrap();
     let mut front = Part::path("M4 10.5 12 4l8 6.5V20H4Z").unwrap();
     (front.fill, front.stroke, front.stroke_width) = (Paint::Colour([1.0; 4]), Paint::Line, 2.0);
     let mut door = Part::path("M10 20v-5h4v5").unwrap();
