@@ -7,7 +7,8 @@
 //! county picked last, press F to show every other county, press M to cycle
 //! the markers, press D to cycle the outlines (solid, dashed, dotted,
 //! translucent), press P to cycle the patterns over the counties (a hatch,
-//! a stipple), and press R to cycle the raster overlay.
+//! a stipple, the hatch as a vector symbol), and press R to cycle the
+//! raster overlay.
 //!
 //!   cargo run -p nazca --features gl,symbols --example spike
 //!   cargo run -p nazca --features gl,symbols --example spike -- --screenshot out.png
@@ -36,7 +37,7 @@
 //! outlines, as D cycles them. `--check-dashes` checks shared borders and
 //! dashes by reading the framebuffer, measures line starts' seams, the
 //! phase of a line far along it and the cost of matching borders, reports
-//! and exits. `--patterns` (`hatch` or `stipple`) opens with that pattern
+//! and exits. `--patterns` (`hatch`, `stipple` or `vector`) opens with that pattern
 //! over the counties, as P cycles them. `--check-patterns` checks pattern
 //! fills by reading the framebuffer, reports and exits. `--measure-markers`
 //! times the 2,500-point grid drawn as dots and as markers, reports and
@@ -498,7 +499,7 @@ impl ApplicationHandler for App {
 
 fn main() {
     let usage = || -> ! {
-        eprintln!("usage: spike [--screenshot out.png] [--bearing degrees] [--raster continuous|categorical] [--pick X,Y] [--select X,Y] [--hover X,Y] [--zoom F] [--filter] [--svg out.svg] [--check-state] [--own-gl] [--markers colour|mask|markup] [--check-markers] [--centre NAME] [--level Z] [--outlines dashed|dotted|translucent] [--check-dashes] [--patterns hatch|stipple] [--check-patterns] [--measure-markers] [--markers vector] [--check-vectors out.png]");
+        eprintln!("usage: spike [--screenshot out.png] [--bearing degrees] [--raster continuous|categorical] [--pick X,Y] [--select X,Y] [--hover X,Y] [--zoom F] [--filter] [--svg out.svg] [--check-state] [--own-gl] [--markers colour|mask|markup] [--check-markers] [--centre NAME] [--level Z] [--outlines dashed|dotted|translucent] [--check-dashes] [--patterns hatch|stipple|vector] [--check-patterns] [--measure-markers] [--markers vector] [--check-vectors out.png]");
         std::process::exit(2);
     };
     let mut options = Options {
@@ -592,6 +593,7 @@ fn main() {
                 options.patterns = match value.as_str() {
                     "hatch" => Patterns::Hatch,
                     "stipple" => Patterns::Stipple,
+                    "vector" => Patterns::Vector,
                     _ => usage(),
                 }
             }

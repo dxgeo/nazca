@@ -34,7 +34,8 @@ symbols are held in =Symbols= (2026-11-25), and rasterized by
 markers are drawn. The GPU draws vector markers by the atlas route,
 decided 2026-11-26 (user decision, § OPEN QUESTIONS 7) after both routes
 were built and compared, as looks the renderer holds for every palette
-(built 2026-11-26); vector patterns and SVG output are next. § STEPS builds one kind of
+(built 2026-11-26), and vector patterns the same way, a look at the
+repeat (2026-11-27); SVG output is next. § STEPS builds one kind of
 symbol at a time. Markers, dashes and pattern fills are three parts that
 share an atlas and a palette layout, so each can be built once the shared
 step is in.
@@ -202,8 +203,8 @@ Measured against =src/= at 0.2.1:
   changes with no mesh touched. An id is written as id + 1, so 0 is no
   marker or no pattern and a class left at =Style::default()= is all zeros
   and draws nothing, as now; an =f32= holds every =u16= exactly.
-  Step 7 adds an eighth (2026-11-26): the class's look, its id + 1
-  (§ OPEN QUESTIONS 7).
+  Step 7 adds an eighth (2026-11-26): the class's looks, its marker's
+  and, since 2026-11-27, its pattern's, each id + 1 (§ OPEN QUESTIONS 7).
 - *=GpuSymbols= is the atlas on the GPU*: an =RGBA8= texture with mipmaps,
   and an =RGBA32F= table of each id's rectangle in it. Adding a symbol
   re-uploads both. A palette names symbols by id, not by rectangle, so a
@@ -435,6 +436,17 @@ Ruled out:
   or a repeat that isn't a positive number, draws nothing.
 - *Picking ignores the pattern*: a fill picks wherever it covers, as a
   fill that draws nothing picks now.
+- *A vector pattern*, built 2026-11-27, is a look (§ OPEN QUESTIONS 7):
+  the symbol drawn at the repeat in the class's colours, its fill slot
+  opaque, into the renderer's atlas of looks, named by row 7's second
+  channel. One look image is one repeat, a texel a pixel, so the repeat
+  is the symbol's box at =repeat= rounded to whole pixels, its phase taken
+  from the image's size, and it needs no mipmaps. Upright, the fragment's
+  place in the repeat is snapped to a texel's centre, so the pattern shows
+  the rasterizer's coverage exactly and moves a pixel at a time, as an
+  upright vector marker does; turned, it is resampled. Its alpha is
+  multiplied by the fill's, so fading it draws nothing, and a marker and
+  a pattern at the same size in the same colours share a look.
 
 *** Later: vector symbols
 Pixels serve any symbol, but they are fixed at the size they were drawn at:
@@ -608,8 +620,8 @@ Built 2026-11-25 and 26, step 7's first parts, as =symbol::vector= and
   without limit, so =Palette::blurred= never names it, and
   =Palette::check_reach= measures it by its box. It draws within its box,
   as a pixel symbol does within its image and SVG's =<symbol>= does. The
-  GPU draws it as a marker by its looks (2026-11-26); the SVG writer draws
-  nothing for it yet, nor does a pattern.
+  GPU draws it as a marker and as a pattern by its looks (2026-11-26 and
+  27); the SVG writer draws nothing for it yet.
 - *A coverage rasterizer*, built 2026-11-26 (=symbol::coverage=, standard
   library only), since a vector pattern samples the atlas whichever route
   § OPEN QUESTIONS 7 takes for markers, and the route it took draws
@@ -908,8 +920,9 @@ Ruled out:
    far: the shapes, with the caps and =facets= (2026-11-25), vector symbols
    in =Symbols= (2026-11-25), the rasterizer (2026-11-26), and vector
    markers on the GPU by the atlas route, as the renderer's looks
-   (2026-11-26), § Later: vector symbols and § OPEN QUESTIONS 7. Next:
-   vector patterns, =<symbol>= output, =Symbol::vector_from_svg=.
+   (2026-11-26), § Later: vector symbols and § OPEN QUESTIONS 7, and
+   vector patterns as looks at their repeat (2026-11-27, § Pattern fills).
+   Next: =<symbol>= output, =Symbol::vector_from_svg=.
 
 ** CHECKS
 - *Packing*: unit tests in =symbol.rs=. Ids stay stable across adds and a
@@ -1136,10 +1149,24 @@ Ruled out:
     The 42 classes: drawn fresh natively 0.5 to 0.9 ms, in Chrome 4 to 6
     (16 the first time); restyled as they were natively 0.15 to 0.25, in
     Chrome 0.3 to 0.5; faded, the same. The marker, pattern, state and dash
-    checks pass; picking a vector marker picks it, natively. A pattern built from data over a fill, seamless across tiles at
-  z2 and z14 as the pixel pattern check is, and the same symbol as a
-  marker; a palette rewrite recolours both. Hundreds of symbols added and
-  replaced, as styling from data would, within the id limit.
+    checks pass; picking a vector marker picks it, natively.
+  - /Vector patterns/, 2026-11-27, the pattern check (=--check-patterns=,
+    T in the browser) run for vector symbols beside the pixel ones: four
+    quarters in colours of their own and a white square, at z2.3, z14.3
+    and z20.3, north up and turned 30°. As for pixels: the level's tiles,
+    one mesh and stand-ins six levels up draw the same picture; every
+    pixel clear of a quarter's edge is the quarter the map says; panned 37
+    by 23 pixels, the first frame shifted, off by at most 1; the white
+    square at repeats of 40, 10, 5 and 3 no darker than 255. Upright, every
+    pixel of the vector quarters is exactly one quarter's colour, none
+    blended, so a look's texels land on pixels. A hatch of three paths in
+    the class's fill slot, rewritten from orange to blue, is blue at every
+    pixel within 1, and faded by the fill's alpha half as bright within 1.
+    Passed natively and in Chrome's WebGL2; the spike's P shows the hatch
+    as a vector beside the pixel one (=--patterns vector=), the vector
+    sharper. The vector marker check still passes in both. Still to
+    check: hundreds of symbols added and replaced, as styling from data
+    would, within the id limit.
 - *Vector symbols* (step 7): unit tests of the parser against every
   command, absolute and relative, and arcs; a single-path pin from a
   public-domain icon set (a filled outer contour with a hole, cubic curves)

@@ -208,8 +208,8 @@ impl Markers {
 /// embedder's own rasterizer would hand them in: larger than they are
 /// drawn, transparent pixels black. The pattern check's own two are opaque
 /// squares of 16: white, and four coloured quarters. Two more come from SVG
-/// markup, [`PIN_SVG`] and [`BADGE_SVG`], and three are vector symbols
-/// ([`vector_icons`]).
+/// markup, [`PIN_SVG`] and [`BADGE_SVG`], three are vector markers
+/// ([`vector_icons`]) and three vector patterns ([`vector_patterns`]).
 pub struct Icons {
     pub symbols: Symbols,
     badge: SymbolId,
@@ -224,6 +224,9 @@ pub struct Icons {
     pub pin_vector: SymbolId,
     pub star: SymbolId,
     pub house: SymbolId,
+    pub hatch_vector: SymbolId,
+    pub solid_vector: SymbolId,
+    pub quarters_vector: SymbolId,
 }
 
 /// The pin as SVG: the same head over a point, its outline the tangents from
@@ -292,8 +295,9 @@ pub fn icons() -> Icons {
     pin_svg.anchor = [0.5, (PIN.1 / PIN.0 as f64) as f32];
     let pin_svg = add(pin_svg);
     let badge_svg = add(Symbol::from_svg(BADGE_SVG, 22.0, 3.0, Kind::Colour).unwrap());
-    let [pin_vector, star, house] = vector_icons().map(add);
-    Icons { symbols, badge, arrow, pin, hatch, stipple, solid, quarters, pin_svg, badge_svg, pin_vector, star, house }
+    let [pin_vector, star, house] = vector_icons().map(&mut add);
+    let [hatch_vector, solid_vector, quarters_vector] = vector_patterns().map(add);
+    Icons { symbols, badge, arrow, pin, hatch, stipple, solid, quarters, pin_svg, badge_svg, pin_vector, star, house, hatch_vector, solid_vector, quarters_vector }
 }
 
 /// The dark of the vector symbols' outlines.
@@ -320,6 +324,23 @@ fn vector_icons() -> [Symbol; 3] {
     (door.fill, door.stroke, door.stroke_width) = (Paint::None, Paint::Line, 2.0);
     let house = Symbol::from_vector(Vector::new([0.0, 0.0, 24.0, 24.0], vec![front, door]).unwrap());
     [pin, star, house]
+}
+
+/// The vector patterns: the hatch's diagonal, a band and the two corners
+/// that meet their neighbours', in the class's fill; a square in it; and
+/// the four quarters, each in its own colour.
+fn vector_patterns() -> [Symbol; 3] {
+    let fill = |d: &str| Part::path(d).unwrap();
+    let hatch = ["M27.757 0H32V4.243L4.243 32H0V27.757Z", "M0 0H4.243L0 4.243Z", "M32 27.757V32H27.757Z"].map(fill);
+    let hatch = Symbol::from_vector(Vector::new([0.0, 0.0, 32.0, 32.0], hatch.into()).unwrap());
+    let solid = Symbol::from_vector(Vector::new([0.0, 0.0, 16.0, 16.0], vec![fill("M0 0H16V16H0Z")]).unwrap());
+    let quarters = QUARTERS.iter().enumerate().map(|(i, rgb)| {
+        let mut part = fill(&format!("M{} {}h8v8h-8Z", 8 * (i % 2), 8 * (i / 2)));
+        part.fill = Paint::Colour([0, 1, 2, 3].map(|c| rgb.get(c).map_or(1.0, |&v| v as f32 / 255.0)));
+        part
+    });
+    let quarters = Symbol::from_vector(Vector::new([0.0, 0.0, 16.0, 16.0], quarters.collect()).unwrap());
+    [hatch, solid, quarters]
 }
 
 /// RGBA8 pixels of `w` x `h`, from `paint`'s colour at a position, or none,
@@ -420,6 +441,8 @@ pub enum Patterns {
     Hatch,
     /// A colour stipple over the others.
     Stipple,
+    /// The hatch as a vector symbol, in its classes' fill, over the first.
+    Vector,
 }
 
 impl Patterns {
@@ -427,7 +450,8 @@ impl Patterns {
         match self {
             Patterns::None => Patterns::Hatch,
             Patterns::Hatch => Patterns::Stipple,
-            Patterns::Stipple => Patterns::None,
+            Patterns::Stipple => Patterns::Vector,
+            Patterns::Vector => Patterns::None,
         }
     }
 }
@@ -440,6 +464,7 @@ pub fn hatching(patterns: Patterns, icons: &Icons) -> Palette {
         Patterns::None => return p,
         Patterns::Hatch => (icons.hatch, 12.0, [0.1, 0.2, 0.5, 0.6], [1, 3, 5]),
         Patterns::Stipple => (icons.stipple, 16.0, [1.0; 4], [2, 4, 6]),
+        Patterns::Vector => (icons.hatch_vector, 12.0, [0.1, 0.2, 0.5, 0.6], [1, 3, 5]),
     };
     for class in classes {
         p.set(class, pattern(symbol, repeat, fill));

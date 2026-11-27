@@ -118,8 +118,11 @@ impl Dash {
 /// corner there, so they move and turn with the map and meet across tile
 /// edges. A mask pattern takes the class's `fill` colour; a colour
 /// pattern's alpha is multiplied by the fill's, as a colour marker's is. A
-/// symbol not in the renderer's symbols, or a `repeat` that is not a
-/// positive number, draws nothing, though the fill still picks.
+/// vector pattern is drawn at `repeat` in the class's colours, as a vector
+/// marker is at its point size, so its repeat is its box rounded to whole
+/// pixels, and its alpha is multiplied by the fill's too. A symbol not in
+/// the renderer's symbols, or a `repeat` that is not a positive number,
+/// draws nothing, though the fill still picks.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pattern {

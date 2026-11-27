@@ -47,17 +47,19 @@
 //!   the screen or the map. A layer mixing the two is one draw. A marker
 //!   picks where its image is at least half opaque, so a click on a pin's
 //!   transparent corner picks what lies under it.
-//! - *Vector markers* are drawn into pixels first, by the atlas route
-//!   (`../plans/custom-symbols.org` § OPEN QUESTIONS 7): each *look*, a
-//!   vector symbol at a class's point size in its colours, drawn once by
-//!   [`Symbol::rasterize`] into an atlas the renderer holds for every
-//!   palette, and drawn from it as a colour marker. A palette names its
-//!   classes' looks by an id that a repack doesn't change, so neither a
-//!   repack nor [`Renderer::set_symbols`] touches a palette, and a palette
-//!   drawing a look already drawn draws nothing again: fading a class, which
-//!   leaves its look as it was, costs no drawing. Upright, a look lands on
-//!   whole pixels, so it shows its exact coverage and moves a pixel at a
-//!   time.
+//! - *Vector markers and patterns* are drawn into pixels first, by the atlas
+//!   route (`../plans/custom-symbols.org` § OPEN QUESTIONS 7): each *look*,
+//!   a vector symbol at a class's point size, or its pattern's repeat, in
+//!   its colours, drawn once by [`Symbol::rasterize`] into an atlas the
+//!   renderer holds for every palette, and drawn from it as a colour marker
+//!   or pattern is. A palette names its classes' looks by an id that a
+//!   repack doesn't change, so neither a repack nor [`Renderer::set_symbols`]
+//!   touches a palette, and a palette drawing a look already drawn draws
+//!   nothing again: fading a class, which leaves its look as it was, costs
+//!   no drawing. A pattern's look is its repeat, a texel a pixel, so it
+//!   needs no mipmaps. Upright, a look lands on whole pixels, a marker's
+//!   corner and a pattern's texels, so it shows its exact coverage and moves
+//!   a pixel at a time.
 //! - *Symbols* are one atlas texture and a table of where each id lies in
 //!   it, held by the renderer and set by [`Renderer::set_symbols`]. A
 //!   palette names a symbol by id, so a repack touches no palette. The atlas
@@ -166,6 +168,8 @@ void main() {
 uniform highp sampler2D u_palette;
 uniform highp sampler2D u_table;
 uniform highp sampler2D u_atlas;
+uniform highp sampler2D u_looks;
+uniform highp sampler2D u_drawn;
 uniform vec2 u_viewport;
 uniform vec2 u_turn;
 uniform vec4 u_phase[128];
@@ -178,7 +182,8 @@ void main() {
         o_color = fill;
         return;
     }
-    // The symbol's rectangle in the atlas and its kind, as for a marker.
+    // The symbol's rectangle in the atlas and its kind, as for a marker; a
+    // vector symbol's, its look's at the repeat in the drawn atlas.
     vec4 rect = vec4(0.0);
     float kind = 0.0;
     if (id / 256 < textureSize(u_table, 0).y) {
@@ -186,10 +191,15 @@ void main() {
         rect = texelFetch(u_table, at, 0);
         kind = texelFetch(u_table, at + ivec2(1, 0), 0).z;
     }
-    // A vector symbol draws no pattern yet (`../plans/custom-symbols.org` §
-    // STEPS 7).
-    if (rect.z <= 0.0 || kind > 1.5 || !(pattern.y > 0.0)) discard;
-    vec2 cell = rect.zw * (pattern.y / max(rect.z, rect.w));
+    bool drawn = kind > 1.5;
+    if (drawn) {
+        int look = int(texelFetch(u_palette, ivec2(v_class, 7), 0).y + 0.5) - 1;
+        bool held = look >= 0 && look / 256 < textureSize(u_looks, 0).y;
+        rect = held ? texelFetch(u_looks, ivec2(look % 256, look / 256), 0) : vec4(0.0);
+    }
+    if (rect.z <= 0.0 || !(pattern.y > 0.0)) discard;
+    // A look is drawn at the repeat, so is one, a texel a pixel.
+    vec2 cell = drawn ? rect.zw : rect.zw * (pattern.y / max(rect.z, rect.w));
     vec4 pair = u_phase[v_class / 2];
     vec2 phase = v_class % 2 == 0 ? pair.xy : pair.zw;
     // The fragment's pixels from the viewport's centre, Y up, turned onto
@@ -197,22 +207,34 @@ void main() {
     // depends on no tile's coordinates, so tiles meet without a seam.
     vec2 v = gl_FragCoord.xy - 0.5 * u_viewport;
     vec2 q = phase + vec2(u_turn.x * v.x + u_turn.y * v.y, u_turn.x * v.y - u_turn.y * v.x);
-    // In repeats, Y down as the image's rows run. The gradient is this
-    // unwrapped coordinate's, worked out rather than taken by dFdx, which
-    // the branches above leave undefined; the wrapped one jumps at each
-    // repeat's edge and would pick the smallest mipmap along it.
+    // Upright, a look's texels land on whole pixels, as a marker's do: the
+    // pattern shows its exact coverage and moves a pixel at a time.
+    if (drawn && abs(u_turn.y) < 1e-4 && u_turn.x > 0.0) q = floor(q) + 0.5;
+    // In repeats, Y down as the image's rows run.
     vec2 w = vec2(q.x, -q.y) / cell;
-    vec2 size = vec2(textureSize(u_atlas, 0));
-    vec2 dx = vec2(u_turn.x, u_turn.y) / cell * rect.zw / size;
-    vec2 dy = vec2(u_turn.y, -u_turn.x) / cell * rect.zw / size;
-    // Clamped to the middle of the edge texels of the coarser of the two
-    // levels the gradient blends, so a repeat's edge takes nothing from the
-    // padding around it.
-    float lod = clamp(log2(max(rect.z, rect.w) / pattern.y), 0.0, 2.0);
-    vec2 inset = min(vec2(0.5 * exp2(ceil(lod))), 0.5 * rect.zw);
-    vec2 uv = clamp(rect.xy + fract(w) * rect.zw, rect.xy + inset, rect.xy + rect.zw - inset);
-    vec4 t = textureGrad(u_atlas, uv / size, dx, dy);
-    vec3 rgb = kind > 0.5 ? fill.rgb : (t.a > 0.0 ? t.rgb / t.a : vec3(0.0));
+    vec4 t;
+    if (drawn) {
+        // Not mipmapped, and kept to the middle of the look's edge texels.
+        vec2 uv = clamp(rect.xy + fract(w) * rect.zw, rect.xy + 0.5, rect.xy + rect.zw - 0.5);
+        t = textureLod(u_drawn, uv / vec2(textureSize(u_drawn, 0)), 0.0);
+    } else {
+        // The gradient is the unwrapped coordinate's, worked out rather
+        // than taken by dFdx, which the branches above leave undefined; the
+        // wrapped one jumps at each repeat's edge and would pick the
+        // smallest mipmap along it.
+        vec2 size = vec2(textureSize(u_atlas, 0));
+        vec2 dx = vec2(u_turn.x, u_turn.y) / cell * rect.zw / size;
+        vec2 dy = vec2(u_turn.y, -u_turn.x) / cell * rect.zw / size;
+        // Clamped to the middle of the edge texels of the coarser of the
+        // two levels the gradient blends, so a repeat's edge takes nothing
+        // from the padding around it.
+        float lod = clamp(log2(max(rect.z, rect.w) / pattern.y), 0.0, 2.0);
+        vec2 inset = min(vec2(0.5 * exp2(ceil(lod))), 0.5 * rect.zw);
+        vec2 uv = clamp(rect.xy + fract(w) * rect.zw, rect.xy + inset, rect.xy + rect.zw - inset);
+        t = textureGrad(u_atlas, uv / size, dx, dy);
+    }
+    // A mask takes the fill's colour; a colour symbol and a look their own.
+    vec3 rgb = abs(kind - 1.0) < 0.5 ? fill.rgb : (t.a > 0.0 ? t.rgb / t.a : vec3(0.0));
     float a = t.a * fill.a;
     if (a <= 0.0) discard;
     o_color = vec4(rgb, a);
@@ -751,12 +773,13 @@ pub struct GpuRaster {
 
 /// A [`Palette`] as a lookup texture: 256 x 8 RGBA32F, a column per class,
 /// rows fill colour, line colour, line width and point size, marker, two of
-/// dash lengths, pattern, and look (`palette_texels`). The classes with a
-/// pattern are kept on the CPU too, to place their repeats for each draw,
-/// and a hold on each look its classes draw, so the renderer keeps them.
+/// dash lengths, pattern, and looks (`palette_texels`). The classes with a
+/// pattern are kept on the CPU too, with the look a vector pattern draws, to
+/// place their repeats for each draw, and a hold on each look its classes
+/// draw, so the renderer keeps them.
 pub struct GpuPalette {
     texture: glow::Texture,
-    patterns: Vec<(u8, Pattern)>,
+    patterns: Vec<(u8, Pattern, Option<usize>)>,
     looks: Vec<Arc<()>>,
 }
 
@@ -774,9 +797,10 @@ struct GpuSymbols {
     bytes: usize,
 }
 
-/// A look's key: its vector symbol, and its point size, its fill's colour
-/// but not its alpha, which fades the drawn image, and its line's colour,
-/// as bits.
+/// A look's key: its vector symbol, and its size, a marker's point size or
+/// a pattern's repeat, its fill's colour but not its alpha, which fades the
+/// drawn image, and its line's colour, as bits. A marker and a pattern alike
+/// in these draw one look.
 type LookKey = (SymbolId, [u32; 8]);
 
 /// A look drawn: its key, whether a palette holds it, and its image in the
@@ -1024,6 +1048,12 @@ impl Looks {
         }
     }
 
+    /// The width and height of look `id`'s image; `None` for none.
+    fn size(&self, id: usize) -> Option<[u32; 2]> {
+        let image = self.looks.get(id)?.as_ref()?.image?;
+        self.atlas.rect(image).map(|r| [r.width, r.height])
+    }
+
     /// The table's rows and texels: look `n` at column `n % 256` of row `n /
     /// 256`, its image's rectangle in the atlas, all zeros for none. At least
     /// one row.
@@ -1039,10 +1069,10 @@ impl Looks {
     }
 }
 
-/// The look of `symbol` drawn by a class styled `s`.
-fn look_key(symbol: SymbolId, s: &Style) -> LookKey {
+/// The look of `symbol` at `size` drawn by a class styled `s`.
+fn look_key(symbol: SymbolId, size: f32, s: &Style) -> LookKey {
     let ([r, g, b, _], [lr, lg, lb, la]) = (s.fill, s.line);
-    (symbol, [s.point_size, r, g, b, lr, lg, lb, la].map(f32::to_bits))
+    (symbol, [size, r, g, b, lr, lg, lb, la].map(f32::to_bits))
 }
 
 /// A look drawn by [`Symbol::rasterize`], a pixel a drawn pixel, its fill
@@ -1111,7 +1141,8 @@ impl Renderer {
         let pick = format!("{header}#define PICK\n");
         let state = format!("{header}#define STATE\n");
         let pick_state = format!("{header}#define PICK\n#define STATE\n");
-        let fill_u = ["u_matrix", "u_post", "u_palette", "u_table", "u_atlas", "u_viewport", "u_turn", "u_phase", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
+        #[rustfmt::skip]
+        let fill_u = ["u_matrix", "u_post", "u_palette", "u_table", "u_atlas", "u_looks", "u_drawn", "u_viewport", "u_turn", "u_phase", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
         let line_u = ["u_matrix", "u_post", "u_viewport", "u_palette", "u_min_half", "u_unit_px", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
         #[rustfmt::skip]
         let marker_u = ["u_matrix", "u_post", "u_viewport", "u_palette", "u_table", "u_looks", "u_atlas", "u_drawn", "u_min_half", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
@@ -1310,7 +1341,7 @@ impl Renderer {
         self.upload_looks(gl)?;
         // SAFETY: a texture of its own, filled from a local of 256 x 8 texels.
         let texture = unsafe { texture(gl, glow::RGBA32F, CLASSES as i32, PALETTE_ROWS, glow::RGBA, glow::FLOAT, &palette_texels(palette, &rows), false)? };
-        Ok(GpuPalette { texture, patterns: patterns(palette), looks })
+        Ok(GpuPalette { texture, patterns: patterns(palette, &rows), looks })
     }
 
     /// Restyles: rewrites `gpu` from `palette`, drawing any of its classes'
@@ -1319,8 +1350,8 @@ impl Renderer {
     /// later restyle uploads them.
     pub fn update_palette(&self, gl: &Context, gpu: &mut GpuPalette, palette: &Palette) {
         let gl = &gl.raw;
-        gpu.patterns = patterns(palette);
         let (rows, looks) = self.looks(palette);
+        gpu.patterns = patterns(palette, &rows);
         // Held before the last palette's holds go, so a look both draw is
         // kept.
         gpu.looks = looks;
@@ -1353,22 +1384,24 @@ impl Renderer {
         self.symbols.bytes + self.drawn.borrow().bytes
     }
 
-    /// Each class's look as `palette_texels` takes it, its id + 1 or 0 for
-    /// none, drawing those not drawn yet, and a hold on each. First drops
-    /// the looks no palette holds, if they are most of them.
+    /// Each class's looks as `palette_texels` takes them, its marker's and
+    /// its pattern's, each id + 1 or 0 for none, drawing those not drawn
+    /// yet, and a hold on each. First drops the looks no palette holds, if
+    /// they are most of them.
     fn looks(&self, palette: &Palette) -> (Vec<[f32; 4]>, Vec<Arc<()>>) {
         let mut looks = self.looks.borrow_mut();
         looks.tidy();
         let mut rows = vec![[0.0; 4]; CLASSES];
         let mut held = Vec::new();
         for (class, s) in palette.styles().iter().enumerate() {
-            let Some(m) = s.marker else { continue };
-            if !(s.point_size > 0.0 && self.symbols.vectors.contains_key(&m.symbol)) {
-                continue;
+            let marker = s.marker.filter(|_| s.point_size > 0.0).map(|m| (m.symbol, s.point_size));
+            let pattern = s.pattern.filter(|p| p.repeat > 0.0 && p.repeat.is_finite()).map(|p| (p.symbol, p.repeat));
+            for (slot, drawn) in [marker, pattern].into_iter().enumerate() {
+                let Some((symbol, size)) = drawn.filter(|(symbol, _)| self.symbols.vectors.contains_key(symbol)) else { continue };
+                let (id, hold) = looks.get(&self.symbols.vectors, look_key(symbol, size, s));
+                rows[class][slot] = id as f32 + 1.0;
+                held.push(hold);
             }
-            let (id, hold) = looks.get(&self.symbols.vectors, look_key(m.symbol, s));
-            rows[class][0] = id as f32 + 1.0;
-            held.push(hold);
         }
         (rows, held)
     }
@@ -1583,6 +1616,8 @@ impl Renderer {
                 Mode::Screen | Mode::State(_) if !palette.patterns.is_empty() => {
                     gl.uniform_1_i32(fill.u("u_table"), 2);
                     gl.uniform_1_i32(fill.u("u_atlas"), 3);
+                    gl.uniform_1_i32(fill.u("u_looks"), 4);
+                    gl.uniform_1_i32(fill.u("u_drawn"), 5);
                     gl.uniform_2_f32(fill.u("u_viewport"), camera.size_px[0] as f32, camera.size_px[1] as f32);
                     let (s, c) = camera.bearing.sin_cos();
                     gl.uniform_2_f32(fill.u("u_turn"), c as f32, s as f32);
@@ -1643,9 +1678,14 @@ impl Renderer {
     /// that draws no pattern.
     fn pattern_phases(&self, palette: &GpuPalette, camera: &Camera) -> [f32; 2 * CLASSES] {
         let mut phases = [0.0; 2 * CLASSES];
-        for &(class, pattern) in &palette.patterns {
-            let size = self.symbols.sizes.get(pattern.symbol.0 as usize).copied().unwrap_or_default();
-            if let Some(cell) = pattern.cell(size.map(f64::from)) {
+        let looks = self.looks.borrow();
+        for &(class, pattern, look) in &palette.patterns {
+            // A vector pattern repeats its look's image, drawn at the repeat.
+            let cell = match look {
+                Some(look) => looks.size(look).map(|size| size.map(f64::from)),
+                None => pattern.cell(self.symbols.sizes.get(pattern.symbol.0 as usize).copied().unwrap_or_default().map(f64::from)),
+            };
+            if let Some(cell) = cell {
                 let [x, y] = pattern_phase(camera, cell);
                 phases[2 * class as usize..][..2].copy_from_slice(&[x as f32, y as f32]);
             }
@@ -1912,7 +1952,8 @@ fn state_texels(flags: &[u8]) -> Vec<u8> {
 ///    screen, 0),
 /// 4. and 5. dash lengths, four each, 0 past the dash's count,
 /// 6. patterns: (symbol, repeat, dash phase, dash count),
-/// 7. looks: `looks`, a texel a class, (look, 0, 0, 0).
+/// 7. looks: `looks`, a texel a class, (marker's look, pattern's look, 0,
+///    0).
 ///
 /// A symbol is its id + 1, and a look too, so 0 is none and a default style
 /// is all zeros; an `f32` holds every id exactly.
@@ -1944,9 +1985,11 @@ fn palette_texel(s: &Style, row: usize) -> [f32; 4] {
     }
 }
 
-/// The classes of `palette` with a pattern.
-fn patterns(palette: &Palette) -> Vec<(u8, Pattern)> {
-    palette.styles().iter().enumerate().filter_map(|(class, s)| s.pattern.map(|p| (class as u8, p))).collect()
+/// The classes of `palette` with a pattern, and the look of each vector
+/// one, from its row of `looks`.
+fn patterns(palette: &Palette, looks: &[[f32; 4]]) -> Vec<(u8, Pattern, Option<usize>)> {
+    let look = |class: usize| (looks[class][1] > 0.0).then(|| looks[class][1] as usize - 1);
+    palette.styles().iter().enumerate().filter_map(|(class, s)| s.pattern.map(|p| (class as u8, p, look(class)))).collect()
 }
 
 /// The symbol table's rows and texels: id `n` at column `2 * (n % 256)` of
@@ -2000,7 +2043,7 @@ mod tests {
         };
         palette.set(9, s);
         let mut looks = vec![[0.0; 4]; CLASSES];
-        looks[9][0] = 3.0;
+        looks[9] = [3.0, 5.0, 0.0, 0.0];
         let texels = palette_texels(&palette, &looks);
         assert_eq!(texels.len(), CLASSES * PALETTE_ROWS as usize * 16);
         let at = |row| texel(&texels, CLASSES, 9, row);
@@ -2010,7 +2053,7 @@ mod tests {
         assert_eq!(at(4), [4.0, 2.0, 0.0, 2.0]);
         assert_eq!(at(5), [1.0, 0.0, 0.0, 0.0]);
         assert_eq!(at(6), [2.0, 12.0, 3.0, 5.0]);
-        assert_eq!(at(7), [3.0, 0.0, 0.0, 0.0]);
+        assert_eq!(at(7), [3.0, 5.0, 0.0, 0.0]);
         // A default style is all zeros: no marker, no dash, no pattern.
         assert!((0..PALETTE_ROWS as usize).all(|row| texel(&texels, CLASSES, 8, row) == [0.0; 4]));
     }
@@ -2061,7 +2104,7 @@ mod tests {
     }
 
     fn key(symbol: u16, size: f32) -> LookKey {
-        look_key(SymbolId(symbol), &Style { point_size: size, fill: [1.0, 0.0, 0.0, 1.0], ..Style::default() })
+        look_key(SymbolId(symbol), size, &Style { fill: [1.0, 0.0, 0.0, 1.0], ..Style::default() })
     }
 
     /// Where look `id`'s image lies, and the image.
@@ -2084,7 +2127,7 @@ mod tests {
         let (revived, _hold) = looks.get(&vectors, key(0, 12.0));
         assert_eq!((again, revived, looks.atlas.len(), looks.changed), (a, a, 2, false));
         // A fill's alpha fades the drawn image, so it draws the same look.
-        let faded = look_key(SymbolId(0), &Style { point_size: 12.0, fill: [1.0, 0.0, 0.0, 0.3], ..Style::default() });
+        let faded = look_key(SymbolId(0), 12.0, &Style { fill: [1.0, 0.0, 0.0, 0.3], ..Style::default() });
         assert_eq!(faded, key(0, 12.0));
         // A symbol not held draws nothing, under an id of its own.
         let (none, _hold_none) = looks.get(&vectors, key(7, 12.0));

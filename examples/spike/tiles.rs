@@ -998,7 +998,11 @@ pub fn check_dashes(gl: &Context, renderer: &Renderer, counties: &Counties, size
 ///   line;
 /// - panned a whole number of pixels, the quarters are the first frame
 ///   shifted;
-/// - a click on a hatch's transparent gap picks the square.
+/// - each of these for pixel symbols and for vector ones, whose upright
+///   quarters show only the quarters' own colours, every texel on a pixel;
+/// - a click on a hatch's transparent gap picks the square;
+/// - a vector hatch rewritten to another fill colour is that colour at
+///   every pixel, and faded by the fill's alpha is half as bright.
 pub fn check_patterns(map: &TiledMap, gl: &Context, renderer: &Renderer, size: [u32; 2]) -> Result<String, String> {
     let icons = &map.icons;
     let [w, h] = size.map(|v| v as usize);
@@ -1061,96 +1065,109 @@ pub fn check_patterns(map: &TiledMap, gl: &Context, renderer: &Renderer, size: [
                 stand_ins.push(renderer.upload(gl, &b.finish())?);
             }
 
-            let quarters = style(icons.quarters, 24.0, [1.0; 4])?;
-            let first = frame(&camera, &whole, &quarters);
-            let differ = |a: &[u8], b: &[u8]| {
-                let off = |i: usize| a[i * 4..][..4].iter().zip(&b[i * 4..][..4]).any(|(a, b)| a.abs_diff(*b) > 8);
-                (0..w * h).filter(|&i| inside(at(i % w, i / w)) && off(i)).count()
-            };
-            for (name, meshes) in [("its tiles", &by_tiles[..]), ("stand-ins six levels up", &stand_ins[..])] {
-                let n = differ(&first, &frame(&camera, meshes, &quarters));
-                if n > 0 {
-                    return Err(format!("{label}: the quarters drawn from {name} differ from one mesh's at {n} pixels"));
+            for (kind, quarters, solid) in [("pixel", icons.quarters, icons.solid), ("vector", icons.quarters_vector, icons.solid_vector)] {
+                let label = format!("{label}, {kind}");
+                let quarters = style(quarters, 24.0, [1.0; 4])?;
+                let first = frame(&camera, &whole, &quarters);
+                let differ = |a: &[u8], b: &[u8]| {
+                    let off = |i: usize| a[i * 4..][..4].iter().zip(&b[i * 4..][..4]).any(|(a, b)| a.abs_diff(*b) > 8);
+                    (0..w * h).filter(|&i| inside(at(i % w, i / w)) && off(i)).count()
+                };
+                for (name, meshes) in [("its tiles", &by_tiles[..]), ("stand-ins six levels up", &stand_ins[..])] {
+                    let n = differ(&first, &frame(&camera, meshes, &quarters));
+                    if n > 0 {
+                        return Err(format!("{label}: the quarters drawn from {name} differ from one mesh's at {n} pixels"));
+                    }
                 }
-            }
 
-            // The quarter each pixel shows, from its map point in `f64`.
-            let cell = 24.0;
-            let mut checked = 0;
-            for row in (0..h).step_by(3) {
-                for col in (0..w).step_by(3) {
-                    let m = at(col, row);
-                    if !inside(m) {
-                        continue;
+                // The quarter each pixel shows, from its map point in `f64`.
+                let cell = 24.0;
+                let mut checked = 0;
+                for row in (0..h).step_by(3) {
+                    for col in (0..w).step_by(3) {
+                        let m = at(col, row);
+                        if !inside(m) {
+                            continue;
+                        }
+                        let fx = (m[0] / camera.units_per_px / cell).rem_euclid(1.0);
+                        let fy = (-m[1] / camera.units_per_px / cell).rem_euclid(1.0);
+                        // A pixel and a little clear of a quarter's edges.
+                        let clear = |f: f64| [f, (f - 0.5).abs(), 1.0 - f].into_iter().all(|d| d * cell > 1.2);
+                        if !clear(fx) || !clear(fy) {
+                            continue;
+                        }
+                        let want = QUARTERS[(fx >= 0.5) as usize + 2 * (fy >= 0.5) as usize];
+                        let got = &first[(row * w + col) * 4..][..3];
+                        if got.iter().zip(want).any(|(g, w)| g.abs_diff(w) > 24) {
+                            return Err(format!("{label}: pixel ({col}, {row}) shows {got:?}, wanted quarter {want:?}"));
+                        }
+                        checked += 1;
                     }
-                    let fx = (m[0] / camera.units_per_px / cell).rem_euclid(1.0);
-                    let fy = (-m[1] / camera.units_per_px / cell).rem_euclid(1.0);
-                    // A pixel and a little clear of a quarter's edges.
-                    let clear = |f: f64| [f, (f - 0.5).abs(), 1.0 - f].into_iter().all(|d| d * cell > 1.2);
-                    if !clear(fx) || !clear(fy) {
-                        continue;
-                    }
-                    let want = QUARTERS[(fx >= 0.5) as usize + 2 * (fy >= 0.5) as usize];
-                    let got = &first[(row * w + col) * 4..][..3];
-                    if got.iter().zip(want).any(|(g, w)| g.abs_diff(w) > 24) {
-                        return Err(format!("{label}: pixel ({col}, {row}) shows {got:?}, wanted quarter {want:?}"));
-                    }
-                    checked += 1;
                 }
-            }
-
-            // Panned a whole number of pixels, the frame is the first one
-            // shifted, but where a pixel's centre lies on a repeat's edge: the
-            // wrap is a hard edge there, which a rounding moves it across.
-            let on_edge = |m: [f64; 2]| {
-                (0..2).any(|i| {
-                    let f = (m[i] / camera.units_per_px / cell).rem_euclid(1.0);
-                    f.min(1.0 - f) * cell < 0.02
-                })
-            };
-            let [dx, dy] = [37usize, 23usize];
-            let mut panned = camera;
-            panned.pan_px([dx as f64, dy as f64]);
-            let moved = frame(&panned, &whole, &quarters);
-            let (mut shifted, mut most) = (0, 0u8);
-            for row in dy..h {
-                for col in 0..w - dx {
-                    if !inside(at(col, row)) || !inside(at(col + dx, row - dy)) || on_edge(at(col, row)) {
-                        continue;
+                // Upright, a look's texels land on whole pixels, so every
+                // pixel shows a quarter's colour exactly, none blended.
+                let mut exact = "";
+                if kind == "vector" && bearing == 0.0 {
+                    let blended = (0..w * h).filter(|&i| inside(at(i % w, i / w)) && !QUARTERS.iter().any(|q| first[i * 4..][..3] == q[..])).count();
+                    if blended > 0 {
+                        return Err(format!("{label}: upright, {blended} pixels show no quarter's colour exactly"));
                     }
-                    let (a, b) = (&first[(row * w + col) * 4..][..4], &moved[((row - dy) * w + col + dx) * 4..][..4]);
-                    let d = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-                    most = most.max(d);
-                    shifted += (d > 8) as usize;
+                    exact = "; upright, every pixel exactly a quarter's colour";
                 }
-            }
-            if shifted > 0 {
-                return Err(format!("{label}: panned {dx}, {dy} px, the quarters differ from the first frame shifted at {shifted} pixels"));
-            }
-            quarters.free(gl);
 
-            // Opaque white repeats, magnified, then shrunk to mipmaps 1 and
-            // 2 and past them.
-            let mut darkest = 255u8;
-            for repeat in [40.0, 10.0, 5.0, 3.0] {
-                let solid = style(icons.solid, repeat, [1.0; 4])?;
-                let pixels = frame(&camera, &by_tiles, &solid);
-                solid.free(gl);
-                for row in 0..h {
-                    for col in 0..w {
-                        if inside(at(col, row)) {
-                            let p = &pixels[(row * w + col) * 4..][..3];
-                            if let Some(&v) = p.iter().find(|&&v| v < 250) {
-                                return Err(format!("{label}: a white pattern repeating every {repeat} px has {v} at ({col}, {row})"));
+                // Panned a whole number of pixels, the frame is the first one
+                // shifted, but where a pixel's centre lies on a repeat's edge: the
+                // wrap is a hard edge there, which a rounding moves it across.
+                let on_edge = |m: [f64; 2]| {
+                    (0..2).any(|i| {
+                        let f = (m[i] / camera.units_per_px / cell).rem_euclid(1.0);
+                        f.min(1.0 - f) * cell < 0.02
+                    })
+                };
+                let [dx, dy] = [37usize, 23usize];
+                let mut panned = camera;
+                panned.pan_px([dx as f64, dy as f64]);
+                let moved = frame(&panned, &whole, &quarters);
+                let (mut shifted, mut most) = (0, 0u8);
+                for row in dy..h {
+                    for col in 0..w - dx {
+                        if !inside(at(col, row)) || !inside(at(col + dx, row - dy)) || on_edge(at(col, row)) {
+                            continue;
+                        }
+                        let (a, b) = (&first[(row * w + col) * 4..][..4], &moved[((row - dy) * w + col + dx) * 4..][..4]);
+                        let d = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                        most = most.max(d);
+                        shifted += (d > 8) as usize;
+                    }
+                }
+                if shifted > 0 {
+                    return Err(format!("{label}: panned {dx}, {dy} px, the quarters differ from the first frame shifted at {shifted} pixels"));
+                }
+                quarters.free(gl);
+
+                // Opaque white repeats, magnified, then shrunk to mipmaps 1 and
+                // 2 and past them.
+                let mut darkest = 255u8;
+                for repeat in [40.0, 10.0, 5.0, 3.0] {
+                    let solid = style(solid, repeat, [1.0; 4])?;
+                    let pixels = frame(&camera, &by_tiles, &solid);
+                    solid.free(gl);
+                    for row in 0..h {
+                        for col in 0..w {
+                            if inside(at(col, row)) {
+                                let p = &pixels[(row * w + col) * 4..][..3];
+                                if let Some(&v) = p.iter().find(|&&v| v < 250) {
+                                    return Err(format!("{label}: a white pattern repeating every {repeat} px has {v} at ({col}, {row})"));
+                                }
+                                darkest = darkest.min(*p.iter().min().unwrap());
                             }
-                            darkest = darkest.min(*p.iter().min().unwrap());
                         }
                     }
                 }
+                report.push(format!(
+                    "{label}: its tiles, one mesh and stand-ins the same picture; {checked} pixels checked, each the quarter the map says{exact}; panned {dx}, {dy} px, shifted, no channel off by more than {most}; white repeats at 40, 10, 5 and 3 px no darker than {darkest}"
+                ));
             }
-            report.push(format!(
-                "{label}: its tiles, one mesh and stand-ins the same picture; {checked} pixels checked, each the quarter the map says; panned {dx}, {dy} px, shifted, no channel off by more than {most}; white repeats at 40, 10, 5 and 3 px no darker than {darkest}"
-            ));
             for m in by_tiles.into_iter().chain(whole).chain(stand_ins) {
                 m.free(gl);
             }
@@ -1177,10 +1194,38 @@ pub fn check_patterns(map: &TiledMap, gl: &Context, renderer: &Renderer, size: [
     let picked = picker.finish(gl);
     picker.free(gl);
     hatch.free(gl);
-    mesh.free(gl);
     if picked != Some(Pick { layer: 0, feature: SQUARE }) {
         return Err(format!("a pick in the hatch's gap at ({col}, {row}) found {picked:?}"));
     }
     report.push("a pick in a hatch's gap finds the square".into());
+
+    // A vector hatch is drawn in its class's fill colour, so a palette
+    // rewrite recolours it, and the fill's alpha fades it, over black.
+    let mut hatch = style(icons.hatch_vector, 12.0, [1.0, 0.5, 0.0, 1.0])?;
+    let orange = frame(&camera, std::slice::from_ref(&mesh), &hatch);
+    let mut rewrite = |fill: [f32; 4]| {
+        let mut p = Palette::new();
+        p.set(1, data::pattern(icons.hatch_vector, 12.0, fill));
+        renderer.update_palette(gl, &mut hatch, &p);
+        frame(&camera, std::slice::from_ref(&mesh), &hatch)
+    };
+    let (blue, faded) = (rewrite([0.0, 0.5, 1.0, 1.0]), rewrite([0.0, 0.5, 1.0, 0.5]));
+    hatch.free(gl);
+    mesh.free(gl);
+    let covered = (0..w * h).filter(|&i| orange[i * 4] == 255).count();
+    if covered == 0 {
+        return Err("the vector hatch covers no pixel wholly".into());
+    }
+    let near = |a: u8, b: f64| (a as f64 - b).abs() <= 1.0;
+    for i in 0..w * h {
+        let [o, b, f] = [&orange, &blue, &faded].map(|p| &p[i * 4..][..3]);
+        if !(near(b[0], o[2] as f64) && near(b[1], o[1] as f64) && near(b[2], o[0] as f64)) {
+            return Err(format!("the vector hatch rewritten from orange to blue shows {b:?} where it showed {o:?}"));
+        }
+        if !(0..3).all(|c| near(f[c], b[c] as f64 / 2.0)) {
+            return Err(format!("the vector hatch faded to half shows {f:?} where it showed {b:?}"));
+        }
+    }
+    report.push(format!("a vector hatch, {covered} pixels wholly covered, rewritten from orange to blue and faded to half, each pixel within 1"));
     Ok(format!("pattern check passed:\n  {}", report.join("\n  ")))
 }
