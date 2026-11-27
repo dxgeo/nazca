@@ -31,7 +31,7 @@ pub(crate) fn rasterize(vector: &Vector, width: u32, height: u32, fill: [f32; 4]
     let mut canvas = vec![[0.0f64; 4]; w * h];
     let mut coverage = vec![0.0f64; w * h];
     for (i, part) in vector.parts().iter().enumerate() {
-        let flat = part.outline(tolerance).map_err(|e| format!("part {i}: {e}"))?;
+        let flat = part.flatten(tolerance).map_err(|e| format!("part {i}: {e}"))?;
         let paths: Vec<Vec<[f64; 2]>> = flat.paths.iter().map(|p| p.iter().map(|q| [(q[0] - x0) * kx, (q[1] - y0) * ky]).collect()).collect();
         let colour = |paint: Paint| match paint {
             Paint::Colour(c) => Some(c),

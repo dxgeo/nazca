@@ -32,12 +32,6 @@
 //! at the size it is drawn at. Each is an error naming the part, so a symbol
 //! built from data can't grow without bound.
 
-// A fill's polygons (`Part::flatten`, `structure`) were what a feathered
-// outline would triangulate (`../../plans/custom-symbols.org` § OPEN
-// QUESTIONS 7), which the atlas route settled against; tested here, and drawn
-// from by nothing. The rasterizer reads `Part::outline`.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use crate::sink::Sink;
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -164,28 +158,18 @@ impl Part {
         }
     }
 
-    /// Its subpaths, or rings, lines and points, as polylines (a point, or a
-    /// subpath of no length, as one point), curves flattened to
-    /// `tolerance` box units, and its fill as polygons of them. An error for
-    /// more than [`MAX_VERTICES`] vertices, or path data whose fill can't be
-    /// split into polygons (§ OPEN QUESTIONS 7).
-    pub(crate) fn flatten(&self, tolerance: f64) -> Result<Flat, String> {
-        let mut flat = self.outline(tolerance)?;
-        if self.is_path() && self.fill != Paint::None {
-            flat.polygons = structure(&flat.paths, self.fill_rule).map_err(|Crossing(a, b)| crossing_message(a, b))?;
-        }
-        Ok(flat)
-    }
-
     /// Whether it is path data, whose subpaths its fill rule fills, rather
     /// than geometry, whose polygons say which rings are holes.
     pub(crate) fn is_path(&self) -> bool {
         matches!(self.shape, Shape::Path { .. })
     }
 
-    /// As [`Part::flatten`], but path data's fill left as its subpaths, for
-    /// a rasterizer that fills them by the rule as they are.
-    pub(crate) fn outline(&self, tolerance: f64) -> Result<Flat, String> {
+    /// Its subpaths, or rings, lines and points, as polylines (a point, or a
+    /// subpath of no length, as one point), curves flattened to `tolerance`
+    /// box units: path data's fill left as its subpaths, for the rasterizer
+    /// to fill by the rule, and geometry's polygons as it was fed. An error
+    /// for more than [`MAX_VERTICES`] vertices.
+    pub(crate) fn flatten(&self, tolerance: f64) -> Result<Flat, String> {
         match &self.shape {
             Shape::Path { subpaths, .. } => {
                 let mut flat = Flat::default();
@@ -214,17 +198,9 @@ impl Part {
     }
 }
 
-fn crossing_message(a: usize, b: usize) -> String {
-    if a == b {
-        format!("path data whose subpath {a} crosses itself, which nazca can't fill yet")
-    } else {
-        format!("path data whose subpaths {a} and {b} cross, which nazca can't fill yet")
-    }
-}
-
 /// A part flattened: each subpath, ring or line as points, whether it closes
-/// back to its first, and the fill's polygons as indices into `paths`, the
-/// exterior first.
+/// back to its first, and a geometry part's polygons as indices into
+/// `paths`, the exterior first.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Flat {
     pub(crate) paths: Vec<Vec<[f64; 2]>>,
@@ -279,14 +255,6 @@ impl Vector {
     /// marker's `point_size` is.
     fn units_per_px(&self, size_px: f64) -> f64 {
         self.view_box[2].max(self.view_box[3]) / size_px
-    }
-
-    /// Every part flattened for drawing with the box's longest side
-    /// `size_px`, curves within [`FACET_PX`]. An error naming the first part
-    /// that can't be (§ [`Part::flatten`]).
-    pub(crate) fn flatten(&self, size_px: f64) -> Result<Vec<Flat>, String> {
-        let tolerance = FACET_PX * self.units_per_px(size_px);
-        self.parts.iter().enumerate().map(|(i, p)| p.flatten(tolerance).map_err(|e| format!("part {i}: {e}"))).collect()
     }
 
     /// The geometry parts that show facets with the box's longest side
@@ -681,143 +649,6 @@ fn flatten_subpath(s: &Subpath, tolerance: f64, left: &mut usize) -> Result<Vec<
     Ok(pts)
 }
 
-/// Two subpaths, or one with itself where both are the same, whose edges
-/// cross.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Crossing(pub(crate) usize, pub(crate) usize);
-
-/// Path data's fill as polygons for [`crate::earcut::Earcut`]: indices into
-/// `paths`, each subpath read as closed, an exterior and then its holes. The
-/// subpaths must not cross, so they nest as a tree; each is then the boundary
-/// between the area around it and the area inside it if the fill rule covers
-/// one and not the other, an exterior where the inside is covered and a hole
-/// where it isn't. A subpath inside an area it doesn't change, as a nested
-/// one running the same way under `NonZero`, bounds nothing. Subpaths of
-/// fewer than three points or no area are left out.
-pub(crate) fn structure(paths: &[Vec<[f64; 2]>], rule: FillRule) -> Result<Vec<Vec<usize>>, Crossing> {
-    let rings: Vec<usize> = (0..paths.len()).filter(|&i| paths[i].len() >= 3).collect();
-    if let Some(c) = crossing(paths, &rings) {
-        return Err(c);
-    }
-    let rings: Vec<usize> = rings.into_iter().filter(|&i| area(&paths[i]) != 0.0).collect();
-    // Each ring's parent: the smallest larger ring holding it.
-    let areas: Vec<f64> = rings.iter().map(|&i| area(&paths[i])).collect();
-    let mut parent: Vec<Option<usize>> = vec![None; rings.len()];
-    for (a, &i) in rings.iter().enumerate() {
-        for (b, &j) in rings.iter().enumerate() {
-            let smaller = parent[a].is_none_or(|p| areas[b].abs() < areas[p].abs());
-            if areas[b].abs() > areas[a].abs() && smaller && inside(&paths[i], &paths[j]) {
-                parent[a] = Some(b);
-            }
-        }
-    }
-    // Largest first, so a parent comes before its children. Each ring's
-    // winding and depth inside it, whether its inside is covered, and the
-    // polygon its inside belongs to if it is.
-    let mut order: Vec<usize> = (0..rings.len()).collect();
-    order.sort_by(|&a, &b| areas[b].abs().total_cmp(&areas[a].abs()));
-    let mut winding = vec![0i32; rings.len()];
-    let mut depth = vec![0u32; rings.len()];
-    let mut covered = vec![false; rings.len()];
-    let mut owner: Vec<Option<usize>> = vec![None; rings.len()];
-    let mut polygons: Vec<Vec<usize>> = Vec::new();
-    for &a in &order {
-        let (w, d, around, above) = parent[a].map_or((0, 0, false, None), |p| (winding[p], depth[p], covered[p], owner[p]));
-        winding[a] = w + if areas[a] > 0.0 { 1 } else { -1 };
-        depth[a] = d + 1;
-        covered[a] = match rule {
-            FillRule::NonZero => winding[a] != 0,
-            FillRule::EvenOdd => depth[a] % 2 == 1,
-        };
-        owner[a] = match (covered[a], around) {
-            (true, false) => {
-                polygons.push(vec![rings[a]]);
-                Some(polygons.len() - 1)
-            }
-            (false, true) => {
-                polygons[above.expect("a covered area has an exterior")].push(rings[a]);
-                None
-            }
-            _ => above,
-        };
-    }
-    Ok(polygons)
-}
-
-/// Twice the signed area, positive where the ring runs clockwise on screen
-/// (Y down).
-fn area(ring: &[[f64; 2]]) -> f64 {
-    let n = ring.len();
-    (0..n).map(|i| ring[i][0] * ring[(i + 1) % n][1] - ring[(i + 1) % n][0] * ring[i][1]).sum()
-}
-
-/// Whether ring `a`, which crosses no edge of `b`, lies inside it: decided by
-/// its first point off `b`'s edges, or the middle of its first edge off them
-/// where every point is on one.
-fn inside(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
-    let n = a.len();
-    let mids = (0..n).map(|i| [(a[i][0] + a[(i + 1) % n][0]) / 2.0, (a[i][1] + a[(i + 1) % n][1]) / 2.0]);
-    a.iter().copied().chain(mids).find_map(|p| contains(b, p)).unwrap_or(false)
-}
-
-/// Whether `ring` holds `p`, by the crossing count, or `None` for a point on
-/// its edge.
-fn contains(ring: &[[f64; 2]], p: [f64; 2]) -> Option<bool> {
-    let n = ring.len();
-    let mut odd = false;
-    for i in 0..n {
-        let (a, b) = (ring[i], ring[(i + 1) % n]);
-        if orient(a, b, p) == 0.0 && p[0] >= a[0].min(b[0]) && p[0] <= a[0].max(b[0]) && p[1] >= a[1].min(b[1]) && p[1] <= a[1].max(b[1]) {
-            return None;
-        }
-        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) {
-            odd = !odd;
-        }
-    }
-    Some(odd)
-}
-
-fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-}
-
-/// The first two rings found whose edges cross, a ring with itself included:
-/// each passes through the other's line, not only touches it. Edges swept in
-/// order of their least X, so only edges whose X ranges overlap are tested.
-fn crossing(paths: &[Vec<[f64; 2]>], rings: &[usize]) -> Option<Crossing> {
-    let mut edges: Vec<(f64, f64, usize, usize)> = Vec::new();
-    for &r in rings {
-        let n = paths[r].len();
-        for i in 0..n {
-            let (a, b) = (paths[r][i], paths[r][(i + 1) % n]);
-            edges.push((a[0].min(b[0]), a[0].max(b[0]), r, i));
-        }
-    }
-    edges.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let ends = |r: usize, i: usize| {
-        let n = paths[r].len();
-        (paths[r][i], paths[r][(i + 1) % n])
-    };
-    for (k, &(_, max, r, i)) in edges.iter().enumerate() {
-        let (a, b) = ends(r, i);
-        for &(min2, _, s, j) in &edges[k + 1..] {
-            if min2 > max {
-                break;
-            }
-            let (c, d) = ends(s, j);
-            if r == s && (i.abs_diff(j) <= 1 || i.abs_diff(j) == paths[r].len() - 1) {
-                continue;
-            }
-            let (o1, o2) = (orient(a, b, c), orient(a, b, d));
-            let (o3, o4) = (orient(c, d, a), orient(c, d, b));
-            if o1 * o2 < 0.0 && o3 * o4 < 0.0 {
-                return Some(Crossing(r.min(s), r.max(s)));
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -946,59 +777,6 @@ mod tests {
         assert!(flatten_subpath(s, 0.01, &mut left).is_err());
     }
 
-    fn square(x: f64, y: f64, side: f64, clockwise: bool) -> String {
-        if clockwise {
-            format!("M{x} {y} h{side} v{side} h-{side} Z")
-        } else {
-            format!("M{x} {y} v{side} h{side} v-{side} Z")
-        }
-    }
-
-    fn polygons(d: &str, rule: FillRule) -> Result<Vec<Vec<usize>>, Crossing> {
-        let paths: Vec<_> = parse(d).unwrap().iter().map(|s| flatten_subpath(s, 0.1, &mut { MAX_VERTICES }).unwrap()).collect();
-        structure(&paths, rule)
-    }
-
-    #[test]
-    fn nested_subpaths_follow_the_fill_rule() {
-        use FillRule::*;
-        let opposite = square(0.0, 0.0, 10.0, true) + &square(2.0, 2.0, 6.0, false);
-        let same = square(0.0, 0.0, 10.0, true) + &square(2.0, 2.0, 6.0, true);
-        // A hole under both rules when it runs the other way; under NonZero
-        // only an inner square running the same way covers what's covered.
-        assert_eq!(polygons(&opposite, NonZero), Ok(vec![vec![0, 1]]));
-        assert_eq!(polygons(&opposite, EvenOdd), Ok(vec![vec![0, 1]]));
-        assert_eq!(polygons(&same, NonZero), Ok(vec![vec![0]]));
-        assert_eq!(polygons(&same, EvenOdd), Ok(vec![vec![0, 1]]));
-        // An island in the hole is a polygon of its own, and two side by
-        // side are two.
-        let island = opposite.clone() + &square(4.0, 4.0, 2.0, true);
-        assert_eq!(polygons(&island, NonZero), Ok(vec![vec![0, 1], vec![2]]));
-        let apart = square(0.0, 0.0, 1.0, true) + &square(5.0, 0.0, 1.0, false);
-        assert_eq!(polygons(&apart, NonZero), Ok(vec![vec![0], vec![1]]));
-        // Listed inside first, the same.
-        let inner_first = square(2.0, 2.0, 6.0, false) + &square(0.0, 0.0, 10.0, true);
-        assert_eq!(polygons(&inner_first, EvenOdd), Ok(vec![vec![1, 0]]));
-        // A hole touching its exterior's edge is still inside it.
-        let touching = square(0.0, 0.0, 10.0, true) + &square(0.0, 2.0, 6.0, false);
-        assert_eq!(polygons(&touching, NonZero), Ok(vec![vec![0, 1]]));
-    }
-
-    #[test]
-    fn crossing_subpaths_are_found() {
-        let overlap = square(0.0, 0.0, 10.0, true) + &square(5.0, 5.0, 10.0, true);
-        assert_eq!(polygons(&overlap, FillRule::NonZero), Err(Crossing(0, 1)));
-        assert_eq!(polygons("M0 0 L10 10 L10 0 L0 20 Z", FillRule::NonZero), Err(Crossing(0, 0)));
-        // Sharing an edge, or a corner, is not crossing.
-        let sharing = square(0.0, 0.0, 10.0, true) + &square(10.0, 0.0, 10.0, true) + &square(20.0, 10.0, 1.0, true);
-        assert_eq!(polygons(&sharing, FillRule::NonZero), Ok(vec![vec![0], vec![1], vec![2]]));
-        let part = Part::path(&overlap).unwrap();
-        assert!(part.flatten(0.1).unwrap_err().contains("subpaths 0 and 1 cross"));
-        let mut unfilled = part.clone();
-        unfilled.fill = Paint::None;
-        assert!(unfilled.flatten(0.1).unwrap().polygons.is_empty());
-    }
-
     /// Little-endian WKB for a polygon of `rings`, each closed.
     fn wkb_polygon(rings: &[&[[f64; 2]]]) -> Vec<u8> {
         let mut b = vec![1];
@@ -1104,14 +882,14 @@ mod tests {
         bad.stroke = Paint::Colour([f32::NAN, 0.0, 0.0, 1.0]);
         assert!(Vector::new([0.0, 0.0, 1.0, 1.0], vec![bad]).is_err());
         let v = Vector::new([0.0, 0.0, 1.0, 1.0], vec![dot(); MAX_PARTS]).unwrap();
-        assert_eq!(v.flatten(24.0).unwrap().len(), MAX_PARTS);
+        assert_eq!(v.parts().len(), MAX_PARTS);
         assert_eq!(Part::path("M0 0 h1").unwrap().path_data(), Some("M0 0 h1"));
     }
 
     /// § CHECKS, /Vector symbols, from data and SVG/: over public icon
     /// sets, how many icons hold only what `Symbol::vector_from_svg` would
-    /// accept, how many fill subpaths that cross (§ OPEN QUESTIONS 7), and
-    /// the parts and vertices the caps must allow, flattened at 256 pixels.
+    /// accept, and the parts and vertices the caps must allow, flattened at
+    /// 256 pixels.
     /// `NAZCA_ICONS` names a file of lines `set<TAB>directory`; run with
     /// `cargo test --release --features symbols -- --ignored icon_sets`.
     #[cfg(feature = "symbols")]
@@ -1133,10 +911,9 @@ mod tests {
         }
         let mut options = usvg::Options::default();
         options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-        println!("set\ticons\taccepted\tcrossing\tself\tat 1/100\trules differ\tparts p99/max\tvertices p99/max\trefused by");
+        println!("set\ticons\taccepted\tparts p99/max\tvertices p99/max\trefused by");
         for (set, files) in &sets {
-            let (mut accepted, mut crossing, mut selfx, mut rules, mut still) = (0, 0, 0, 0, 0);
-            let mut examples = Vec::new();
+            let mut accepted = 0;
             let (mut parts, mut vertices) = (Vec::new(), Vec::new());
             let mut refused: BTreeMap<&str, usize> = BTreeMap::new();
             for file in files {
@@ -1170,7 +947,6 @@ mod tests {
                         }
                     }
                 }
-                let (mut crosses, mut crosses_self, mut differ, mut fine) = (false, false, false, false);
                 let mut most = 0;
                 for p in &paths {
                     let solid = |paint: &usvg::Paint| matches!(paint, usvg::Paint::Color(_));
@@ -1215,20 +991,6 @@ mod tests {
                     let mut left = usize::MAX;
                     let flat: Vec<_> = subpaths.iter().map(|s| flatten_subpath(s, tolerance, &mut left).unwrap()).collect();
                     most = most.max(flat.iter().map(Vec::len).sum::<usize>());
-                    if p.fill().is_some() {
-                        let finer = || {
-                            let mut left = usize::MAX;
-                            let flat: Vec<_> = subpaths.iter().map(|s| flatten_subpath(s, tolerance / 100.0, &mut left).unwrap()).collect();
-                            structure(&flat, FillRule::NonZero).is_err()
-                        };
-                        match structure(&flat, FillRule::NonZero) {
-                            Err(Crossing(a, b)) => {
-                                *if a == b { &mut crosses_self } else { &mut crosses } = true;
-                                fine |= finer();
-                            }
-                            Ok(nonzero) => differ |= structure(&flat, FillRule::EvenOdd) != Ok(nonzero),
-                        }
-                    }
                 }
                 why.sort();
                 why.dedup();
@@ -1237,13 +999,6 @@ mod tests {
                 }
                 if why.is_empty() {
                     accepted += 1;
-                    crossing += crosses as usize;
-                    still += fine as usize;
-                    if (crosses || crosses_self) && examples.len() < 4 {
-                        examples.push(file.file_stem().unwrap().to_string_lossy().into_owned());
-                    }
-                    selfx += crosses_self as usize;
-                    rules += differ as usize;
                     parts.push(paths.len());
                     vertices.push(most);
                 }
@@ -1252,7 +1007,7 @@ mod tests {
             vertices.sort();
             let p99 = |v: &[usize]| v.get(v.len() * 99 / 100).copied().unwrap_or(0);
             println!(
-                "{set}\t{}\t{accepted}\t{crossing}\t{selfx}\t{still}\t{rules}\t{}/{}\t{}/{}\t{refused:?}\t{examples:?}",
+                "{set}\t{}\t{accepted}\t{}/{}\t{}/{}\t{refused:?}",
                 files.len(),
                 p99(&parts),
                 parts.last().unwrap_or(&0),
