@@ -296,8 +296,8 @@ do (`style::interpolate`), on MapLibre's zoom (`TileGrid::fractional_level`).
 -   **Pixel symbols are images.** One drawn much larger or smaller than its
     pixels blurs or shimmers, and is added again at another size. A vector
     symbol (`Symbol::from_vector`) is drawn as a marker at its class's
-    size and as a pattern at its repeat; SVG output does not draw vector
-    symbols yet.
+    size and as a pattern at its repeat, and written to SVG as its
+    shapes.
 -   **No raster output.** The SVG backend does not write rasters, and there is
     no CPU rasterizer for PNG layouts.
 -   **Flat maps only.** A globe is planned; v1 is designed so it is not
@@ -332,8 +332,7 @@ Design notes are in [plans/rendering.org](plans/rendering.org), the scope in
 -   **`symbol.rs`:** symbols and their atlas, and `Symbol::from_svg`
     (feature `symbols`); `symbol/vector.rs`, vector symbols' shapes and
     path data; `symbol/coverage.rs`, their rasterizer, which the GPU
-    backend draws vector markers and patterns with. Vector symbols in SVG
-    output aren't drawn yet.
+    backend draws vector markers and patterns with.
 -   **`raster.rs`:** raster bands and the meshes they are drawn over.
 -   **`gl.rs`:** the GPU backend (feature `gl`), the only module allowed
     `unsafe`.

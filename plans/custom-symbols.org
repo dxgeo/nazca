@@ -35,7 +35,8 @@ markers are drawn. The GPU draws vector markers by the atlas route,
 decided 2026-11-26 (user decision, § OPEN QUESTIONS 7) after both routes
 were built and compared, as looks the renderer holds for every palette
 (built 2026-11-26), and vector patterns the same way, a look at the
-repeat (2026-11-27); SVG output is next. § STEPS builds one kind of
+repeat (2026-11-27). SVG output writes them as their shapes
+(2026-11-27); =Symbol::vector_from_svg= is next. § STEPS builds one kind of
 symbol at a time. Markers, dashes and pattern fills are three parts that
 share an atlas and a palette layout, so each can be built once the shared
 step is in.
@@ -519,6 +520,9 @@ It also lets an embedder build symbols from data rather than images.
   used, with the class's colours in its slots. A =<use>= can't recolour two
   slots of a shared =<symbol>= in every viewer, and a layer has few classes.
   Exact, and safe by construction, since nothing but shapes was accepted.
+  Built 2026-11-27 (§ SVG output) one per symbol and colours drawn, as
+  the GPU's looks are, and as a nested =<svg>= rather than a =<symbol>=,
+  as a pixel symbol's markup is, so a =<use>= places either alike.
 - *Edges need antialiasing.* =FILL_FS= gives a fill no antialiased edge
   of its own: polygons rely on their outline, or on a multisampled
   framebuffer if the embedder makes one. An icon's thin outline at 20 to 30
@@ -621,7 +625,7 @@ Built 2026-11-25 and 26, step 7's first parts, as =symbol::vector= and
   =Palette::check_reach= measures it by its box. It draws within its box,
   as a pixel symbol does within its image and SVG's =<symbol>= does. The
   GPU draws it as a marker and as a pattern by its looks (2026-11-26 and
-  27); the SVG writer draws nothing for it yet.
+  27), and the SVG writer as its shapes (2026-11-27).
 - *A coverage rasterizer*, built 2026-11-26 (=symbol::coverage=, standard
   library only), since a vector pattern samples the atlas whichever route
   § OPEN QUESTIONS 7 takes for markers, and the route it took draws
@@ -654,6 +658,19 @@ Built 2026-11-25 and 26, step 7's first parts, as =symbol::vector= and
   small far from the origin, placed by =patternTransform= (translate,
   rotate by the bearing, scale); a mask's is a =<rect>= of the fill through
   the symbol's =<mask>=.
+- *Vector symbols* are written as their shapes, built 2026-11-27: once for
+  each symbol and class colours drawn (the fill's colour, opaque, and the
+  line's), as the GPU's looks are keyed, as an =<svg>= of the box in its
+  own units, which clips to it as the GPU draws within it, each part a
+  =<path>=: path data as handed in, with =fill-rule=; geometry's polygons
+  filled with exteriors and holes wound against each other under
+  =nonzero=, then its rings, lines and points stroked, a point =M x,y h0=,
+  which round caps make a dot in =resvg= and Chrome. The fill's alpha
+  fades the =<use>= or the pattern's fill, as for a colour symbol. A
+  marker is placed as a pixel one is, by its box; a pattern repeats at
+  =Symbol::drawn_size=, the box at the repeat rounded to whole pixels,
+  stretched where rounding changed its aspect, so it lies over the
+  screen's repeat for repeat.
 - *Dashes* are =stroke-dasharray= and =stroke-dashoffset=. SVG restarts a
   dash pattern at each subpath, so a chain whose line starts part-way
   through the pattern is a =<path>= of its own with its own offset, and only
@@ -921,8 +938,9 @@ Ruled out:
    in =Symbols= (2026-11-25), the rasterizer (2026-11-26), and vector
    markers on the GPU by the atlas route, as the renderer's looks
    (2026-11-26), § Later: vector symbols and § OPEN QUESTIONS 7, and
-   vector patterns as looks at their repeat (2026-11-27, § Pattern fills).
-   Next: =<symbol>= output, =Symbol::vector_from_svg=.
+   vector patterns as looks at their repeat (2026-11-27, § Pattern fills),
+   and SVG output of their shapes (2026-11-27, § SVG output). Next:
+   =Symbol::vector_from_svg=.
 
 ** CHECKS
 - *Packing*: unit tests in =symbol.rs=. Ids stay stable across adds and a
@@ -1167,6 +1185,23 @@ Ruled out:
     sharper. The vector marker check still passes in both. Still to
     check: hundreds of symbols added and replaced, as styling from data
     would, within the id limit.
+  - /SVG output/, 2026-11-27: a unit test in =svg.rs= of a pin of path
+    data (=evenodd=, the fill slot, a line-slot outline) and geometry (a
+    translucent square with a hole, a point), and a 10 by 3 pattern: one
+    =<svg>= for each of two classes' colours and none as pixels, a third
+    class faded sharing the first's with its =<use>= at half opacity; the
+    path data as handed in; the hole wound against its exterior; the
+    point =h0=; the pattern 8 by 2, scaled 0.8 by 0.667. The spike's
+    =--svg= against its =--screenshot= at 1800 x 1400, pixels differing by
+    more than 32 levels, in =resvg=: 993 plain, 1,733 with vector markers,
+    976 with the vector hatch (the pixel hatch 25,977); turned 30°, 659,
+    1,268 and 831. In Chrome, drawn to a canvas: 2,760, 3,516 and 2,584
+    (the pixel hatch 4,691); turned, 2,445 and 3,101 with markers. The
+    markers' differences lie on their edges: magnified, the pin from SVG
+    is the screen's pin drawn sharp, its white dot included, in both
+    viewers. Views without vector symbols (plain, colour, mask and markup
+    markers, hatch, stipple turned) write byte-identical SVG to the last
+    commit's.
 - *Vector symbols* (step 7): unit tests of the parser against every
   command, absolute and relative, and arcs; a single-path pin from a
   public-domain icon set (a filled outer contour with a hole, cubic curves)

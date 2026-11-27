@@ -13,8 +13,10 @@
 //!   screen, the one written being the repeat that holds the camera's
 //!   centre, so its numbers stay small far from the origin. It holds a
 //!   `<use>` of the symbol, or for a mask a `<rect>` of the class's fill
-//!   through its `<mask>`. It is placed by the camera of the first draw
-//!   that uses it, as the same camera draws every layer of a page.
+//!   through its `<mask>`. A vector symbol's repeat is its box at the
+//!   pattern's repeat rounded to whole pixels, as on screen. It is placed
+//!   by the camera of the first draw that uses it, as the same camera draws
+//!   every layer of a page.
 //! - *Lines* are the mesh's outline segments, chained back into polylines.
 //!   These are exactly the segments the GPU draws, so edges that clipping
 //!   made are not stroked here either, and lines draw over every fill of
@@ -39,9 +41,16 @@
 //!   pixels, stored uncompressed by a small encoder here. A mask's PNG is
 //!   white where it is opaque, and its markup's `currentColor` white, so a
 //!   viewer reading the mask by luminance, without `mask-type: alpha`, sees
-//!   the same mask. A point is written by the tile whose own area holds it,
-//!   so a point in a neighbour's guard band too is written once, not once
-//!   from each.
+//!   the same mask. A vector symbol is written once for each class's
+//!   colours it is drawn in, as its looks are on screen: an `<svg>` of its
+//!   box in its own units, which clips to it as on screen, each part a
+//!   `<path>` in its paint, the fill slot opaque and the fill's alpha
+//!   fading the `<use>` as for a colour symbol. Path data is written as it
+//!   was handed in, curves and all, and geometry with every vertex it was
+//!   handed, a point a stroke of no length with round caps, so either is
+//!   exact at any size. A point is written by the tile whose own area
+//!   holds it, so a point in a neighbour's guard band too is written once,
+//!   not once from each.
 //!
 //! *A layer is one `<path>` per class for its fills and one for its lines*,
 //! gathered over every [`SvgWriter::draw`] of the layer and written when it
@@ -76,7 +85,8 @@
 use crate::camera::Camera;
 use crate::prepare::Mesh;
 use crate::style::{Align, Palette, Style, pattern_phase};
-use crate::symbol::{Kind, Symbol, Symbols};
+use crate::symbol::vector::Shape;
+use crate::symbol::{FillRule, Kind, Paint, Symbol, Symbols, Vector};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -96,10 +106,14 @@ pub struct SvgWriter {
     /// each one's `stroke-dashoffset` and path data.
     runs: BTreeMap<u8, Vec<(f64, String)>>,
     points: String,
-    /// The symbols markers and patterns draw, by id, and the ids one has
-    /// used.
+    /// The symbols markers and patterns draw, by id, and the ids of the
+    /// pixel symbols one has used.
     symbols: BTreeMap<u16, Symbol>,
     used: BTreeSet<u16>,
+    /// Each vector symbol drawn in each class's colours: its element's id
+    /// by symbol and colours, and the elements, written once each.
+    looks: BTreeMap<(u16, [u32; 7]), String>,
+    look_defs: Vec<String>,
     /// The `<pattern>` elements fills use, by id.
     patterns: BTreeMap<String, String>,
 }
@@ -120,6 +134,8 @@ impl SvgWriter {
             points: String::new(),
             symbols: BTreeMap::new(),
             used: BTreeSet::new(),
+            looks: BTreeMap::new(),
+            look_defs: Vec::new(),
             patterns: BTreeMap::new(),
         }
     }
@@ -200,20 +216,36 @@ impl SvgWriter {
             let fill = match style.pattern {
                 None => paint(style.fill),
                 Some(pattern) => {
-                    // Vector symbols aren't written yet
-                    // (`../plans/custom-symbols.org` § STEPS 7).
-                    let Some(symbol) = self.symbols.get(&pattern.symbol.0).filter(|s| s.vector().is_none()) else { continue };
-                    let Some(cell) = pattern.cell(symbol.extent()) else { continue };
+                    let sid = pattern.symbol.0;
+                    let Some(symbol) = self.symbols.get(&sid) else { continue };
+                    let box_ = symbol.extent();
+                    // A vector pattern repeats as on screen, its box drawn
+                    // at the repeat rounded to whole pixels.
+                    let cell = match symbol.vector() {
+                        Some(_) => symbol.drawn_size(pattern.repeat, 1.0).ok().map(|c| c.map(f64::from)),
+                        None => pattern.cell(box_),
+                    };
+                    let Some(cell) = cell else { continue };
                     let id = format!("pat{layer}-{class}");
                     if !self.patterns.contains_key(&id) {
-                        self.used.insert(pattern.symbol.0);
-                        let element = pattern_element(&id, symbol, pattern.symbol.0, cell, camera, style.fill, &format!("t{layer}-{class}"), &mut self.styles);
-                        self.patterns.insert(id.clone(), element);
+                        let content = match symbol.vector() {
+                            Some(vector) => format!(r##"<use href="#{}"/>"##, look(&mut self.looks, &mut self.look_defs, sid, vector, style)),
+                            None if symbol.kind == Kind::Mask => {
+                                let tint = format!("t{layer}-{class}");
+                                self.styles.entry(tint.clone()).or_insert_with(|| format!("fill:{};stroke:none", paint(style.fill)));
+                                format!(r#"<rect class="{tint}" width="{}" height="{}" mask="url(#mask{sid})"/>"#, box_[0], box_[1])
+                            }
+                            None => format!(r##"<use href="#sym{sid}"/>"##),
+                        };
+                        if symbol.vector().is_none() {
+                            self.used.insert(sid);
+                        }
+                        self.patterns.insert(id.clone(), pattern_element(&id, box_, cell, camera, &content));
                     }
-                    // A colour pattern's alpha is multiplied by the fill's; a
-                    // mask's tint carries the fill's own.
+                    // A colour or vector pattern's alpha is multiplied by
+                    // the fill's; a mask's tint carries the fill's own.
                     match symbol.kind {
-                        Kind::Colour if style.fill[3] < 1.0 => format!("url(#{id});opacity:{}", num(style.fill[3] as f64)),
+                        Kind::Colour | Kind::Vector if style.fill[3] < 1.0 => format!("url(#{id});opacity:{}", num(style.fill[3] as f64)),
                         _ => format!("url(#{id})"),
                     }
                 }
@@ -315,10 +347,16 @@ impl SvgWriter {
                 let _ = writeln!(self.points, r#"<circle class="{name}" cx="{}" cy="{}" r="{}"/>"#, num(x), num(y), num(style.point_size as f64 / 2.0));
                 continue;
             };
-            let Some(symbol) = self.symbols.get(&marker.symbol.0).filter(|s| s.vector().is_none()) else { continue };
             let id = marker.symbol.0;
-            self.used.insert(id);
-            let (w, h) = (symbol.width(), symbol.height());
+            let Some(symbol) = self.symbols.get(&id) else { continue };
+            // A vector symbol's box is in its own units, any size.
+            let ([w, h], at, href) = match symbol.vector() {
+                Some(vector) => (symbol.extent(), fine as fn(f64) -> String, look(&mut self.looks, &mut self.look_defs, id, vector, style)),
+                None => {
+                    self.used.insert(id);
+                    (symbol.extent(), num as fn(f64) -> String, format!("sym{id}"))
+                }
+            };
             let mut turn = marker.rotation as f64;
             if marker.align == Align::Map {
                 turn -= camera.bearing.to_degrees();
@@ -327,18 +365,18 @@ impl SvgWriter {
             if turn.rem_euclid(360.0) != 0.0 {
                 let _ = write!(transform, " rotate({})", num(turn));
             }
-            let scale = style.point_size as f64 / w.max(h) as f64;
+            let scale = style.point_size as f64 / w.max(h);
             let [ax, ay] = symbol.anchor.map(|a| a as f64);
-            let _ = write!(transform, " scale({}) translate({},{})", fine(scale), num(-ax * w as f64), num(-ay * h as f64));
+            let _ = write!(transform, " scale({}) translate({},{})", fine(scale), at(-ax * w), at(-ay * h));
             let name = format!("m{layer}-{class}");
             if symbol.kind == Kind::Mask {
                 self.styles.entry(name.clone()).or_insert_with(|| format!("fill:{};stroke:none", paint(style.fill)));
                 let _ = writeln!(self.points, r#"<rect class="{name}" width="{w}" height="{h}" mask="url(#mask{id})" transform="{transform}"/>"#);
             } else if style.fill[3] < 1.0 {
                 self.styles.entry(name.clone()).or_insert_with(|| format!("opacity:{}", num(style.fill[3] as f64)));
-                let _ = writeln!(self.points, r##"<use class="{name}" href="#sym{id}" transform="{transform}"/>"##);
+                let _ = writeln!(self.points, r##"<use class="{name}" href="#{href}" transform="{transform}"/>"##);
             } else {
-                let _ = writeln!(self.points, r##"<use href="#sym{id}" transform="{transform}"/>"##);
+                let _ = writeln!(self.points, r##"<use href="#{href}" transform="{transform}"/>"##);
             }
         }
     }
@@ -356,7 +394,7 @@ impl SvgWriter {
             }
             out.push_str("</style>\n");
         }
-        if !self.used.is_empty() {
+        if !(self.used.is_empty() && self.look_defs.is_empty()) {
             out.push_str("<defs>\n");
             for id in &self.used {
                 let symbol = &self.symbols[id];
@@ -374,6 +412,9 @@ impl SvgWriter {
                     let _ = writeln!(out, r##"<mask id="mask{id}" style="mask-type:alpha"><use href="#sym{id}"/></mask>"##);
                 }
             }
+            for element in &self.look_defs {
+                out.push_str(element);
+            }
             for element in self.patterns.values() {
                 out.push_str(element);
             }
@@ -388,14 +429,13 @@ impl SvgWriter {
     }
 }
 
-/// A fill's `<pattern>` of `symbol` (id `sid`), in repeats of `cell` pixels
-/// laid as on screen: along the map's axes from the map's origin, the one
-/// written being the repeat that holds the camera's centre, so its
-/// coordinates stay small however far the view is from the origin. A mask
-/// is the class's fill colour through it, styled as CSS class `tint`.
-#[allow(clippy::too_many_arguments)]
-fn pattern_element(id: &str, symbol: &Symbol, sid: u16, cell: [f64; 2], camera: &Camera, fill: [f32; 4], tint: &str, styles: &mut BTreeMap<String, String>) -> String {
-    let (w, h) = (symbol.width(), symbol.height());
+/// A fill's `<pattern>` of `content`, a symbol's box of `box_` in its own
+/// units, in repeats of `cell` pixels laid as on screen: along the map's
+/// axes from the map's origin, the one written being the repeat that holds
+/// the camera's centre, so its coordinates stay small however far the view
+/// is from the origin.
+fn pattern_element(id: &str, box_: [f64; 2], cell: [f64; 2], camera: &Camera, content: &str) -> String {
+    let [w, h] = box_;
     let phase = pattern_phase(camera, cell);
     let corner: [f64; 2] = std::array::from_fn(|i| camera.center[i] - phase[i] * camera.units_per_px);
     // The repeat's top left corner: the map's axes turned as on screen,
@@ -406,14 +446,110 @@ fn pattern_element(id: &str, symbol: &Symbol, sid: u16, cell: [f64; 2], camera: 
     if turn.rem_euclid(360.0) != 0.0 {
         let _ = write!(transform, " rotate({})", fine(turn));
     }
-    let _ = write!(transform, " scale({})", fine(cell[0] / w as f64));
-    let content = if symbol.kind == Kind::Mask {
-        styles.entry(tint.to_string()).or_insert_with(|| format!("fill:{};stroke:none", paint(fill)));
-        format!(r#"<rect class="{tint}" width="{w}" height="{h}" mask="url(#mask{sid})"/>"#)
+    // Stretched where rounding a vector pattern's repeat changed its aspect.
+    let [sx, sy] = [fine(cell[0] / w), fine(cell[1] / h)];
+    if sx == sy {
+        let _ = write!(transform, " scale({sx})");
     } else {
-        format!(r##"<use href="#sym{sid}"/>"##)
+        let _ = write!(transform, " scale({sx},{sy})");
+    }
+    format!("<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" width=\"{}\" height=\"{}\" patternTransform=\"{transform}\">{content}</pattern>\n", fine(w), fine(h))
+}
+
+/// The id of `vector`, symbol `sid`, drawn in the colours of a class styled
+/// `style`, adding its element to `defs` the first time: an `<svg>` of its
+/// box in its own units, which clips to it as on screen, each part a
+/// `<path>` painted as the GPU's looks are. The fill slot is opaque, the
+/// fill's alpha fading the `<use>` that places it instead.
+fn look(looks: &mut BTreeMap<(u16, [u32; 7]), String>, defs: &mut Vec<String>, sid: u16, vector: &Vector, style: &Style) -> String {
+    let ([r, g, b, _], line) = (style.fill, style.line);
+    let key = (sid, [r, g, b, line[0], line[1], line[2], line[3]].map(f32::to_bits));
+    if let Some(id) = looks.get(&key) {
+        return id.clone();
+    }
+    let id = format!("sym{sid}-{}", looks.range((sid, [0; 7])..=(sid, [u32::MAX; 7])).count());
+    let [x0, y0, w, h] = vector.view_box().map(fine);
+    let mut element = format!(r#"<svg id="{id}" width="{w}" height="{h}" viewBox="{x0} {y0} {w} {h}">"#);
+    let colour = |paint: Paint| match paint {
+        Paint::Colour(c) => Some(c),
+        Paint::Fill => Some([r, g, b, 1.0]),
+        Paint::Line => Some(line),
+        _ => None,
     };
-    format!("<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" width=\"{w}\" height=\"{h}\" patternTransform=\"{transform}\">{content}</pattern>\n")
+    for part in vector.parts() {
+        let fill = colour(part.fill);
+        let stroke = colour(part.stroke).filter(|_| part.stroke_width > 0.0);
+        let fill_attr = |c: Option<[f32; 4]>| match c {
+            Some(c) => format!(r#"fill="{}"{}"#, hex(c), opacity("fill-opacity", c[3])),
+            None => r#"fill="none""#.into(),
+        };
+        let stroke_attr = match stroke {
+            Some(c) => format!(
+                r#" stroke="{}"{} stroke-width="{}" stroke-linecap="round" stroke-linejoin="round""#,
+                hex(c),
+                opacity("stroke-opacity", c[3]),
+                fine(part.stroke_width as f64)
+            ),
+            None => r#" stroke="none""#.into(),
+        };
+        match part.shape() {
+            // Path data as it was handed in, which holds only numbers,
+            // command letters and separators.
+            Shape::Path { d, .. } => {
+                if fill.is_some() || stroke.is_some() {
+                    let rule = if fill.is_some() && part.fill_rule == FillRule::EvenOdd { r#" fill-rule="evenodd""# } else { "" };
+                    let _ = write!(element, r#"<path d="{d}" {}{rule}{stroke_attr}/>"#, fill_attr(fill));
+                }
+            }
+            // Geometry with every vertex it was handed: its polygons filled,
+            // their exteriors one way and holes the other, and then its
+            // rings, lines and points stroked, a point a dot.
+            Shape::Geometry { polygons, lines, points } => {
+                let mut d = String::new();
+                let ring = |d: &mut String, pts: &[[f64; 2]], close: bool| {
+                    for (j, [x, y]) in pts.iter().enumerate() {
+                        d.push(if j == 0 { 'M' } else { ' ' });
+                        let _ = write!(d, "{},{}", fine(*x), fine(*y));
+                    }
+                    if close {
+                        d.push('Z');
+                    }
+                };
+                if fill.is_some() && !polygons.is_empty() {
+                    for polygon in polygons {
+                        for (k, r) in polygon.iter().enumerate() {
+                            let mut r = r.clone();
+                            if (shoelace(&r) > 0.0) != (k == 0) {
+                                r.reverse();
+                            }
+                            ring(&mut d, &r, true);
+                        }
+                    }
+                    let _ = write!(element, r#"<path d="{d}" {} stroke="none"/>"#, fill_attr(fill));
+                }
+                if stroke.is_some() {
+                    d.clear();
+                    for r in polygons.iter().flatten() {
+                        ring(&mut d, r, true);
+                    }
+                    for l in lines {
+                        ring(&mut d, l, false);
+                    }
+                    for p in points {
+                        ring(&mut d, &[*p], false);
+                        d.push_str("h0");
+                    }
+                    if !d.is_empty() {
+                        let _ = write!(element, r#"<path d="{d}" fill="none"{stroke_attr}/>"#);
+                    }
+                }
+            }
+        }
+    }
+    element.push_str("</svg>\n");
+    defs.push(element);
+    looks.insert(key, id.clone());
+    id
 }
 
 /// A polyline of outline segments being written: its class, the vertex it
@@ -588,9 +724,18 @@ fn fine(v: f64) -> String {
 /// A straight-alpha RGBA colour as CSS: `#rrggbb`, with an opacity when it
 /// is not opaque.
 fn paint(c: [f32; 4]) -> String {
+    if c[3] >= 1.0 { hex(c) } else { format!("{};opacity:{}", hex(c), num(c[3] as f64)) }
+}
+
+/// A colour's red, green and blue as `#rrggbb`.
+fn hex(c: [f32; 4]) -> String {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let hex = format!("#{:02x}{:02x}{:02x}", byte(c[0]), byte(c[1]), byte(c[2]));
-    if c[3] >= 1.0 { hex } else { format!("{hex};opacity:{}", num(c[3] as f64)) }
+    format!("#{:02x}{:02x}{:02x}", byte(c[0]), byte(c[1]), byte(c[2]))
+}
+
+/// An attribute giving an alpha, ` name="a"`, or nothing when it is opaque.
+fn opacity(name: &str, a: f32) -> String {
+    if a >= 1.0 { String::new() } else { format!(r#" {name}="{}""#, fine(a.max(0.0) as f64)) }
 }
 
 #[cfg(test)]
@@ -977,6 +1122,83 @@ mod tests {
         p.set(2, Style::default());
         p.set(3, Style::default());
         assert!(!write_patterns(&cam, &p, Some(&symbols)).contains("<path"));
+    }
+
+    /// A vector pin: a body in the class's fill, outlined in its line, and
+    /// geometry, a white translucent square with a hole and a dot.
+    fn vector_pin() -> Symbol {
+        use crate::symbol::{Geometry, Part};
+        let mut body = Part::path("M0 0H24V12Z").unwrap();
+        (body.stroke, body.stroke_width, body.fill_rule) = (Paint::Line, 2.0, FillRule::EvenOdd);
+        let mut g = Geometry::new();
+        g.begin_polygon();
+        for ring in [[[2.0, 2.0], [2.0, 8.0], [8.0, 8.0], [8.0, 2.0], [2.0, 2.0]], [[4.0, 4.0], [6.0, 4.0], [6.0, 6.0], [4.0, 6.0], [4.0, 4.0]]] {
+            g.begin_ring();
+            g.points(&ring);
+            g.end_ring();
+        }
+        g.end_polygon();
+        g.point([20.0, 6.0]);
+        let mut glyph = Part::geometry(g).unwrap();
+        (glyph.fill, glyph.stroke, glyph.stroke_width) = (Paint::Colour([1.0, 1.0, 1.0, 0.5]), Paint::Colour([0.0, 0.0, 0.0, 1.0]), 1.5);
+        let mut pin = Symbol::from_vector(Vector::new([0.0, 0.0, 24.0, 12.0], vec![body, glyph]).unwrap());
+        pin.anchor = [0.5, 1.0];
+        pin
+    }
+
+    #[test]
+    fn a_vector_symbol_is_its_shapes_in_each_classs_colours() {
+        use crate::style::{Marker, Pattern};
+        use crate::symbol::Part;
+        let mut symbols = Symbols::new();
+        let pin = symbols.add(vector_pin()).unwrap();
+        let wide = Part::path("M0 0H10V3H0Z").unwrap();
+        let wide = symbols.add(Symbol::from_vector(Vector::new([0.0, 0.0, 10.0, 3.0], vec![wide]).unwrap())).unwrap();
+        let cam = camera();
+        let marker = |fill: [f32; 4]| Style { fill, line: [1.0, 0.0, 0.0, 1.0], point_size: 8.0, marker: Some(Marker::new(pin)), ..Style::default() };
+        let mut p = Palette::new();
+        p.set(1, marker([0.0, 0.0, 1.0, 1.0]));
+        p.set(2, marker([0.0, 1.0, 0.0, 1.0]));
+        // Faded, the same colours: the same element, the whole use faded.
+        p.set(3, marker([0.0, 0.0, 1.0, 0.5]));
+        p.set(4, Style { fill: [0.0, 0.0, 1.0, 0.25], pattern: Some(Pattern::new(wide, 8.0)), ..Style::default() });
+        let mut b = MeshBuilder::for_view(&cam);
+        for class in 1..=3 {
+            b.set_class(class);
+            b.point([100.0, 50.0]);
+        }
+        b.set_class(4);
+        b.begin_polygon();
+        b.begin_ring();
+        b.points(&[[60.0, 20.0], [140.0, 20.0], [140.0, 80.0], [60.0, 80.0], [60.0, 20.0]]);
+        b.end_ring();
+        b.end_polygon();
+        let mut svg = SvgWriter::new(cam.size_px, None);
+        svg.symbols(&symbols);
+        svg.begin_layer();
+        svg.draw(&b.finish(), &cam, &p);
+        let out = svg.finish();
+
+        // Once for each colours drawn, none as pixels.
+        assert_eq!((out.matches(r##"<svg id="sym0-"##).count(), out.matches(r##"<svg id="sym1-"##).count()), (2, 1), "{out}");
+        assert!(!out.contains("<image"), "{out}");
+        // Path data as handed in, in the class's colours.
+        assert!(out.contains(r##"<svg id="sym0-0" width="24" height="12" viewBox="0 0 24 12"><path d="M0 0H24V12Z" fill="#0000ff" fill-rule="evenodd" stroke="#ff0000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"##), "{out}");
+        assert!(out.contains(r##"<svg id="sym0-1" width="24" height="12" viewBox="0 0 24 12"><path d="M0 0H24V12Z" fill="#00ff00""##), "{out}");
+        // Geometry: its polygon filled, the exterior one way and the hole
+        // the other, then its rings and its point stroked.
+        assert!(out.contains(r##"<path d="M8,2 8,8 2,8 2,2ZM4,6 6,6 6,4 4,4Z" fill="#ffffff" fill-opacity="0.5" stroke="none"/>"##), "{out}");
+        assert!(out.contains(r##"<path d="M2,2 2,8 8,8 8,2ZM4,4 6,4 6,6 4,6ZM20,6h0" fill="none" stroke="#000000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"##), "{out}");
+        // Placed as a pixel marker is: longest side 8, at its foot.
+        assert!(out.contains(r##"<use href="#sym0-0" transform="translate(100,50) scale(0.333333) translate(-12,-12)"/>"##), "{out}");
+        assert!(out.contains(r##"<use href="#sym0-1" transform="translate(100,50)"##), "{out}");
+        assert!(out.contains(r##"<use class="m1-3" href="#sym0-0""##), "{out}");
+        assert!(out.contains(".m1-3{opacity:0.5}"), "{out}");
+        // A pattern repeats as on screen: 10 x 3 at 8 is 8 x 2.4, drawn 8 x
+        // 2, and faded by the fill's alpha.
+        assert!(out.contains(r##"width="10" height="3" patternTransform="##), "{out}");
+        assert!(out.contains(r##"scale(0.8,0.666667)"><use href="#sym1-0"/></pattern>"##), "{out}");
+        assert!(out.contains(".f1-4{fill:url(#pat1-4);opacity:0.25;stroke:none;fill-rule:nonzero}"), "{out}");
     }
 
     /// Writes a point of class 1, and a square of class 2 around it, with

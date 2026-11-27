@@ -158,6 +158,11 @@ impl Part {
         }
     }
 
+    /// Its shape: path data, or geometry as it was fed.
+    pub(crate) fn shape(&self) -> &Shape {
+        &self.shape
+    }
+
     /// Whether it is path data, whose subpaths its fill rule fills, rather
     /// than geometry, whose polygons say which rings are holes.
     pub(crate) fn is_path(&self) -> bool {

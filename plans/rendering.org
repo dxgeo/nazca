@@ -259,7 +259,8 @@ one from SVG markup, which SVG output writes back (step 5, 2026-11-24).
 Vector symbols, shapes from path data or a =Sink=, are held in =Symbols=
 and rasterized (step 7, 2026-11-25 and 26), and the GPU draws them as
 markers and patterns, each class's look drawn once into an atlas the
-renderer holds (2026-11-26 and 27); SVG output doesn't draw them yet.
+renderer holds (2026-11-26 and 27); SVG output writes their shapes
+(2026-11-27).
 
 /Zoom-dependent values, 2026-10-30:/ a =circle-radius= can follow
 =["interpolate", ["linear"], ["zoom"], 3, 1, 10, 5]=. =style::interpolate(stops,

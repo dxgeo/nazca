@@ -148,6 +148,15 @@ impl Symbol {
         let Body::Vector(vector) = &self.body else {
             return Err("only a vector symbol is rasterized: a pixel symbol is pixels already".into());
         };
+        let [pw, ph] = self.drawn_size(size, scale)?;
+        let pixels = coverage::rasterize(vector, pw, ph, fill, line)?;
+        Ok(Symbol { body: Body::Pixels { width: pw, height: ph, pixels }, scale, anchor: self.anchor, kind: Kind::Colour, markup: None })
+    }
+
+    /// The image [`Symbol::rasterize`] draws at `size` and `scale`: its box
+    /// with the longest side `size * scale`, rounded to whole pixels. A
+    /// vector pattern repeats at this size, on screen and in SVG.
+    pub(crate) fn drawn_size(&self, size: f32, scale: f32) -> Result<[u32; 2], String> {
         if !(size.is_finite() && size > 0.0 && scale.is_finite() && scale > 0.0) {
             return Err(format!("a vector symbol is drawn at a positive size and scale, not {size} and {scale}"));
         }
@@ -157,8 +166,7 @@ impl Symbol {
         if pw > ATLAS_MAX || ph > ATLAS_MAX {
             return Err(format!("a vector symbol drawn at {pw} x {ph} pixels can't fit an atlas of {ATLAS_MAX} x {ATLAS_MAX}"));
         }
-        let pixels = coverage::rasterize(vector, pw, ph, fill, line)?;
-        Ok(Symbol { body: Body::Pixels { width: pw, height: ph, pixels }, scale, anchor: self.anchor, kind: Kind::Colour, markup: None })
+        Ok([pw, ph])
     }
 
     /// A symbol rasterized from SVG `markup`, its longest side `size` drawn

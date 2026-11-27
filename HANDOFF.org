@@ -80,8 +80,8 @@ the runs and numbers.
   an id from the same count and no atlas space (=Symbols::rect= and
   =iter='s rectangle =None=); =sharp_px= unlimited, so =Palette::blurred=
   never names one, and =check_reach= measuring it by its box. The GPU
-  draws it as a marker and a pattern since its looks (below); the SVG
-  writer draws nothing for it yet.
+  draws it as a marker and a pattern since its looks (below), and the SVG
+  writer as its shapes.
 - *The rasterizer*, 2026-11-26, =symbol::coverage=: fills by exact area,
   so crossings fill under either rule, strokes and dots by distance, parts
   laid in order; =Symbol::rasterize= hands it to an embedder. Within 2
@@ -112,6 +112,14 @@ the runs and numbers.
   pixel ones, and a vector hatch recolours and fades by a palette rewrite;
   passed natively and in Chrome's WebGL2 (§ CHECKS, /Vector patterns/).
   P or =--patterns vector= shows the vector hatch over the counties.
+- *Vector symbols in SVG output*, 2026-11-27: an =<svg>= of the box per
+  symbol and class colours drawn, as the looks are keyed, each part a
+  =<path>=, path data as handed in and geometry unthinned; the fill's
+  alpha fades the =<use>=, and a pattern repeats at the screen's rounded
+  size. The spike's =--svg= matches its =--screenshot= in =resvg= and
+  Chrome but for the markers' edges, the vector hatch closer than the
+  pixel one; views without vector symbols write the same SVG as before
+  (§ CHECKS, /SVG output/).
 
 ** NEXT SESSION
 - *Step 7, vector symbols*, in 0.3.0 before the pull request merges
@@ -120,10 +128,9 @@ the runs and numbers.
   2026-11-25: symbols built from data; in =Symbols= under the same ids;
   markers and pattern fills; =Symbol::vector_from_svg= through =usvg=.
   Built: the shapes, vector symbols in =Symbols=, the rasterizer, vector
-  markers on the GPU as looks, vector patterns as looks. Next: SVG output
-  (a =<symbol>= per symbol and class used), =vector_from_svg=, the spike's
-  look and checks, natively and in Chrome's and Safari's WebGL2 (Safari
-  run by the user).
+  markers on the GPU as looks, vector patterns as looks, SVG output of
+  their shapes. Next: =vector_from_svg=, the spike's look and checks,
+  natively and in Chrome's and Safari's WebGL2 (Safari run by the user).
 - *Merge* the pull request into =main= (the user's step).
 - *Tag* =v0.3.0= on =main=, its message the release notes in the pull
   request's description, as =v0.2.1='s tag carries its notes, and
