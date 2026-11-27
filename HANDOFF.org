@@ -86,6 +86,18 @@ the runs and numbers.
   21), agreeing with =resvg= to under 4 of 255 a pixel on average; 12 to
   15 µs an icon at 24 pixels drawn at 2, natively. Patterns need it
   whichever way markers are drawn.
+- *Both antialiasing routes*, 2026-11-26, built for the spike to compare
+  (§ OPEN QUESTIONS 7): the atlas route (each palette rasterizes its
+  classes' vector markers into an atlas of its own, row 7 of a palette now
+  8 rows; upright ones land on whole pixels) and the feathered route
+  (=symbol::feather=, a shape texture, per-part instanced fills, a
+  stencilled one-pixel edge outside them, strokes), switched by a hidden
+  =Renderer::set_vector_route=. The spike's =--markers vector=, V,
+  =--vector-route=, and =--compare-vectors out.png= (W times it in the
+  browser). Alike to look at; the feathered route 20 times the draw cost
+  natively, 23 in Chrome, refuses the crossing star, and interleaves
+  overlapping markers' parts (§ CHECKS, /Both routes/). Vector patterns
+  still draw nothing.
 
 ** NEXT SESSION
 - *Step 7, vector symbols*, in 0.3.0 before the pull request merges
@@ -93,17 +105,11 @@ the runs and numbers.
   QUESTIONS 7), then the README and the release notes for it. Decided
   2026-11-25: symbols built from data; in =Symbols= under the same ids;
   markers and pattern fills; =Symbol::vector_from_svg= through =usvg=.
-  Built: the shapes, vector symbols in =Symbols=, the rasterizer. *First,
-  the user's decision on § OPEN QUESTIONS 7*, put to them 2026-11-26 and
-  not yet answered: the atlas route (recommended: each class's vector
-  symbols rasterized at its size and colours and drawn as pixel markers;
-  built and exact, crossings included; a restyle rasterizes again, a zoom
-  curve on =point_size= wants sizes bucketed) or a feathered outline
-  (sharp through zooming with no rasterizing, but it needs the mesh, a
-  union for crossings and a stencil), or both built for the spike to
-  compare. Then the GPU (the atlas route: the renderer rasterizing each
-  class's vector symbols into atlas slots of its own on =set_symbols= and
-  =update_palette=), SVG output (a =<symbol>= per symbol and class used),
+  Built: the shapes, vector symbols in =Symbols=, the rasterizer, and both
+  antialiasing routes for the spike to compare. *First, the user's choice
+  of route* after the comparison (§ CHECKS, /Both routes/), then the
+  other route and =set_vector_route= removed. Then vector patterns into
+  the palette's atlas, SVG output (a =<symbol>= per symbol and class used),
   =vector_from_svg=, the spike's look and checks, natively and in Chrome's
   and Safari's WebGL2 (Safari run by the user).
 - *Merge* the pull request into =main= (the user's step).

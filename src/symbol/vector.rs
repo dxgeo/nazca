@@ -31,10 +31,9 @@
 //! at the size it is drawn at. Each is an error naming the part, so a symbol
 //! built from data can't grow without bound.
 
-// A fill's polygons (`Part::flatten`, `structure`) are what a feathered
-// outline would triangulate (`../../plans/custom-symbols.org` § OPEN
-// QUESTIONS 7); tested here, and drawn from by nothing while that waits. The
-// rasterizer reads `Part::outline`.
+// A fill's polygons (`Part::flatten`, `structure`) are what the feathered
+// route triangulates (`super::feather`), which only the `gl` backend draws
+// from. The rasterizer reads `Part::outline`.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::sink::Sink;

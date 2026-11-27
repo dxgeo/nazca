@@ -754,7 +754,14 @@ Ruled out:
    through =Symbol::from_svg= that blur past their size. The rasterizer
    both routes need for patterns is built (2026-11-26) and fills them
    exactly (§ CHECKS, /The rasterizer/); the feathered route would need,
-   besides, the mesh, the union and the stencil.
+   besides, the mesh, the union and the stencil. Both built 2026-11-26 for
+   the spike to compare (user decision), behind a hidden
+   =Renderer::set_vector_route=, the feathered route without the union, so
+   it refuses crossing subpaths; one goes when this settles. Compared
+   (§ CHECKS, /Both routes/): alike to look at, the atlas route's upright
+   markers landed on whole pixels to show the rasterizer's exact coverage;
+   the feathered route 20 times the atlas's draw cost natively and 23 in
+   Chrome, and draws the parts of overlapping markers interleaved.
 8. *Markup handed in by the embedder.* Decided 2026-11-22 (user decision):
    markup only from =Symbol::from_svg=, so =Symbol= has no public markup
    field, and a symbol without the =symbols= feature is written as a PNG.
@@ -1058,7 +1065,25 @@ Ruled out:
     at 2 (a 48-pixel image), 53 to 70 µs at 64 at 2, 186 to 242 µs at 256.
     So restyling 50 classes' icons at 24 pixels costs under a millisecond,
     and a =point_size= on a zoom curve, drawn again at every size, costs
-    milliseconds a frame unless sizes are bucketed. A pattern built from data over a fill, seamless across tiles at
+    milliseconds a frame unless sizes are bucketed.
+  - /Both routes/, 2026-11-26 (=--compare-vectors out.png=, W in the
+    browser for its times): a pin of two parts (a fill slot outlined in
+    ink, a white dot of geometry), a self-crossing star and a stroked house
+    at 12 to 64 pixels, upright and turned 30°, into a framebuffer of one
+    sample a pixel. Look: alike at every size. The atlas route resampled
+    at a point's fractional position smeared the pin's 0.75-pixel outline
+    over two pixels (its darkest 170 of 255 against the feathered 225), so
+    an upright vector marker now lands its image on whole pixels and shows
+    the rasterizer's coverage exactly, moving a pixel at a time; turned, it
+    is resampled. The feathered route refuses the star. Picking agrees.
+    Time, the 2,500-point grid of 24-pixel pins, a draw: natively the
+    atlas 0.20 ms, as a mask pin, and the feathered 4.2 ms, 1.6 flattened
+    for 24 pixels rather than 256; in Chrome's WebGL2 the atlas 0.75, the
+    mask pin 0.8, the feathered 17.5. Restyling the 42 classes: the atlas
+    0.5 to 0.9 ms natively and 0.9 in Chrome, the feathered 0.2 and 0.3.
+    The feathered route draws each part across every point at once, so
+    markers that overlap interleave their parts, and every vector marker
+    lies over the tile's pixel markers. A pattern built from data over a fill, seamless across tiles at
   z2 and z14 as the pixel pattern check is, and the same symbol as a
   marker; a palette rewrite recolours both. Hundreds of symbols added and
   replaced, as styling from data would, within the id limit.

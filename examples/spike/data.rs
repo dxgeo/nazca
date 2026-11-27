@@ -6,7 +6,7 @@
 
 use nazca::grid::{Rect, TileFrame};
 use nazca::raster::{Band, Raster, RasterMesh};
-use nazca::symbol::Kind;
+use nazca::symbol::{Geometry, Kind, Paint, Part, Vector};
 use nazca::{Align, Colormap, Dash, Detail, Marker, Mesh, MeshBuilder, Palette, Pattern, Sink, Style, Symbol, SymbolId, Symbols, TileGrid, TileId, wkb};
 
 /// Added to a county's index for its marker's feature id, so a pick tells a
@@ -185,6 +185,12 @@ pub enum Markers {
     /// markup ([`nazca::Symbol::from_svg`]): the pin a mask painted in
     /// `currentColor`, the badge in colour with a gradient.
     Markup,
+    /// Vector symbols ([`nazca::Symbol::from_vector`]), drawn by the
+    /// renderer's route: the pin in its class's fill, outlined, with a
+    /// white dot; a star whose path crosses itself, which the feathered
+    /// route refuses; and a house of strokes in its class's line colour,
+    /// turning with the map.
+    Vector,
 }
 
 impl Markers {
@@ -193,7 +199,8 @@ impl Markers {
             Markers::None => Markers::Colour,
             Markers::Colour => Markers::Mask,
             Markers::Mask => Markers::Markup,
-            Markers::Markup => Markers::None,
+            Markers::Markup => Markers::Vector,
+            Markers::Vector => Markers::None,
         }
     }
 }
@@ -202,7 +209,8 @@ impl Markers {
 /// embedder's own rasterizer would hand them in: larger than they are
 /// drawn, transparent pixels black. The pattern check's own two are opaque
 /// squares of 16: white, and four coloured quarters. Two more come from SVG
-/// markup, [`PIN_SVG`] and [`BADGE_SVG`].
+/// markup, [`PIN_SVG`] and [`BADGE_SVG`], and three are vector symbols
+/// ([`vector_icons`]).
 pub struct Icons {
     pub symbols: Symbols,
     badge: SymbolId,
@@ -214,6 +222,9 @@ pub struct Icons {
     pub quarters: SymbolId,
     pin_svg: SymbolId,
     badge_svg: SymbolId,
+    pub pin_vector: SymbolId,
+    pub star: SymbolId,
+    pub house: SymbolId,
 }
 
 /// The pin as SVG: the same head over a point, its outline the tangents from
@@ -282,7 +293,34 @@ pub fn icons() -> Icons {
     pin_svg.anchor = [0.5, (PIN.1 / PIN.0 as f64) as f32];
     let pin_svg = add(pin_svg);
     let badge_svg = add(Symbol::from_svg(BADGE_SVG, 22.0, 3.0, Kind::Colour).unwrap());
-    Icons { symbols, badge, arrow, pin, hatch, stipple, solid, quarters, pin_svg, badge_svg }
+    let [pin_vector, star, house] = vector_icons().map(add);
+    Icons { symbols, badge, arrow, pin, hatch, stipple, solid, quarters, pin_svg, badge_svg, pin_vector, star, house }
+}
+
+/// The dark of the vector symbols' outlines.
+const INK: [f32; 4] = [0.1, 0.1, 0.15, 1.0];
+
+/// The vector symbols: the pin's head and point from [`PIN_SVG`], filled in
+/// the class's fill and outlined, its hole a white dot of geometry; a
+/// five-pointed star in the class's fill, one subpath crossing itself; and a
+/// house, a white front and a door stroked in the class's line colour.
+fn vector_icons() -> [Symbol; 3] {
+    let mut body = Part::path("M16 46.5 3.243 22.893A14.5 14.5 0 1 1 28.757 22.893Z").unwrap();
+    (body.stroke, body.stroke_width) = (Paint::Colour(INK), 1.5);
+    let mut dot = Geometry::new();
+    dot.point([16.0, 16.0]);
+    let mut dot = Part::geometry(dot).unwrap();
+    (dot.stroke, dot.stroke_width) = (Paint::Colour([1.0; 4]), 11.0);
+    let mut pin = Symbol::from_vector(Vector::new([0.0, 0.0, 32.0, 48.0], vec![body, dot]).unwrap());
+    pin.anchor = [0.5, (PIN.1 / PIN.0 as f64) as f32];
+    let star = Part::path("M12 1.5 18.5 21.5 1.5 9.1H22.5L5.5 21.5Z").unwrap();
+    let star = Symbol::from_vector(Vector::new([0.0, 0.0, 24.0, 24.0], vec![star]).unwrap());
+    let mut front = Part::path("M4 10.5 12 4l8 6.5V20H4Z").unwrap();
+    (front.fill, front.stroke, front.stroke_width) = (Paint::Colour([1.0; 4]), Paint::Line, 2.0);
+    let mut door = Part::path("M10 20v-5h4v5").unwrap();
+    (door.fill, door.stroke, door.stroke_width) = (Paint::None, Paint::Line, 2.0);
+    let house = Symbol::from_vector(Vector::new([0.0, 0.0, 24.0, 24.0], vec![front, door]).unwrap());
+    [pin, star, house]
 }
 
 /// RGBA8 pixels of `w` x `h`, from `paint`'s colour at a position, or none,
@@ -463,9 +501,47 @@ pub fn palette(markers: Markers, outlines: Outlines, icons: &Icons) -> Palette {
             marker(icons.badge_svg, 22.0, Align::Screen, 0.0, WHITE),
             marker(icons.pin_svg, PIN_ON_MAP, Align::Map, 0.0, [0.55, 0.2, 0.7, 0.75]),
         ],
+        Markers::Vector => [
+            marker(icons.pin_vector, PIN_ON_SCREEN, Align::Screen, 0.0, [0.13, 0.4, 0.85, 1.0]),
+            marker(icons.star, 22.0, Align::Screen, 0.0, STAR),
+            house(icons.house, 22.0, Align::Map, 0.0),
+        ],
     };
     for (k, look) in looks.into_iter().enumerate() {
         p.set(MARKER_CLASS + k as u8, look);
+    }
+    p
+}
+
+/// The star's fill.
+const STAR: [f32; 4] = [0.95, 0.7, 0.1, 1.0];
+
+/// A marker of the house, its strokes a dark green.
+fn house(symbol: SymbolId, size: f32, align: Align, rotation: f32) -> Style {
+    let mut style = marker(symbol, size, align, rotation, [1.0; 4]);
+    style.line = [0.1, 0.45, 0.3, 1.0];
+    style
+}
+
+/// The vector comparison's sizes, a column each.
+pub const COMPARE_SIZES: [f32; 7] = [12.0, 16.0, 20.0, 24.0, 32.0, 48.0, 64.0];
+/// Its rows: the pin, the star and the house, each upright and then turned
+/// by this many degrees.
+pub const COMPARE_TURN: f32 = 30.0;
+
+/// The vector comparison's palette: class `1 + row * 7 + column` draws row
+/// `row` of the comparison at column `column`'s size.
+pub fn compare_palette(icons: &Icons) -> Palette {
+    let mut p = Palette::new();
+    for (row, rotation) in [0.0, COMPARE_TURN, 0.0, COMPARE_TURN, 0.0, COMPARE_TURN].into_iter().enumerate() {
+        for (column, size) in COMPARE_SIZES.into_iter().enumerate() {
+            let style = match row / 2 {
+                0 => marker(icons.pin_vector, size, Align::Screen, rotation, [0.13, 0.4, 0.85, 1.0]),
+                1 => marker(icons.star, size, Align::Screen, rotation, STAR),
+                _ => house(icons.house, size, Align::Screen, rotation),
+            };
+            p.set(1 + (row * COMPARE_SIZES.len() + column) as u8, style);
+        }
     }
     p
 }

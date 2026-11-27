@@ -51,6 +51,7 @@
 use std::collections::BTreeMap;
 
 mod coverage;
+pub(crate) mod feather;
 pub mod vector;
 pub use vector::{FillRule, Geometry, Paint, Part, Vector};
 
