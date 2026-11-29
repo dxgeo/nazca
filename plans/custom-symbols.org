@@ -4,7 +4,7 @@
 
 * Custom Symbols
 
-** STATUS -- steps 0 to 6 decided 2026-11-20 (user decision), building
+** STATUS -- steps 0 to 6 decided 2026-11-20 (user decision), step 7 2026-11-25, built and released in 0.3.0
 Written 2026-11-19 as a proposal. § OPEN QUESTIONS 1 to 6, 8 and 9 are decided, and
 steps 0 to 6 are being built for 0.3.0, on the =custom-symbols= branch. Step
 0 is built (2026-11-20). Step 1 is built (2026-11-21), with the atlas's
@@ -37,7 +37,9 @@ were built and compared, as looks the renderer holds for every palette
 (built 2026-11-26), and vector patterns the same way, a look at the
 repeat (2026-11-27). SVG output writes them as their shapes, and
 =Symbol::vector_from_svg= reads them from SVG (both 2026-11-27), and the
-README covers them; the release notes are next. § STEPS builds one kind of
+README covers them. The user ran the spike in Safari's WebGL2
+(2026-11-29), and every step is released in 0.3.0 (2026-11-29), merged
+into =main= and tagged =v0.3.0=. § STEPS builds one kind of
 symbol at a time. Markers, dashes and pattern fills are three parts that
 share an atlas and a palette layout, so each can be built once the shared
 step is in.
@@ -1254,8 +1256,8 @@ Ruled out:
   with multisampling off: its edges against the pixel pin, no rim on the
   translucent part, the frame time of the 2,500-point grid as pins, and the
   time a zoom curve on =point_size= costs the atlas route. Done 2026-11-26
-  natively and in Chrome (§ CHECKS, /Both routes/ and /Looks/); Safari is
-  the user's to run. The thinning and the click between a pin's parts went
+  natively and in Chrome (§ CHECKS, /Both routes/ and /Looks/), and in
+  Safari by the user 2026-11-29. The thinning and the click between a pin's parts went
   with the route that drew shapes.
 - *Cost*: a frame of the 2,500-point grid as dots and as markers, and the
   mesh bytes and prepare time of a large line layer with and without

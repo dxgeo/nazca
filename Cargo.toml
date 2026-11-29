@@ -6,6 +6,10 @@ description = "A rendering library for geospatial data: interactive maps and lay
 license = "MIT"
 exclude = ["spike-web"]
 
+# docs.rs shows every feature's API: `gl`, `symbols`, `mvt` and `mlt`.
+[package.metadata.docs.rs]
+all-features = true
+
 [lib]
 name = "nazca"
 path = "src/lib.rs"

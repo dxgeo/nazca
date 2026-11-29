@@ -3,7 +3,7 @@
 //! BACKENDS).
 //!
 //! The embedder makes the GL context and wraps it in a [`Context`]
-//! ([`Context::from_webgl2`] in a browser, [`Context::from_loader`]
+//! (`Context::from_webgl2` in a browser, [`Context::from_loader`]
 //! natively), which every call here takes. `glow` is not part of the API.
 //! An embedder with GL calls of its own keeps its own binding over the same
 //! context; no handle passes between the two. Draws set the bindings they
