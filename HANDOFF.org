@@ -1,0 +1,194 @@
+#+TITLE: Handoff
+#+AUTHOR: Daniel Okuniewicz Jr.
+
+* Handoff
+Written 2026-11-29, as 0.3.0 merges into =main=. What is open lives in
+[[file:plans/todo.org][plans/todo.org]], and why each piece is shaped the way it is lives in
+[[file:plans/custom-symbols.org][plans/custom-symbols.org]], the plan the =custom-symbols= branch built for 0.3.0.
+
+** WHERE IT STANDS
+Custom symbols' steps 0 to 7 are built, merged into =main= through pull
+request 1 and tagged =v0.3.0= (2026-11-29), its message the release notes
+in the pull request's description. The user ran the spike in Safari's
+WebGL2 the same day. docs.rs builds every feature
+(=[package.metadata.docs.rs] all-features = true=). Not yet published to
+crates.io. What each step built:
+
+- *Step 0*: nazca's own =gl::Context=.
+- *Step 1*: symbols, the atlas and the 256 x 7 palette (8 rows since step
+  7's looks).
+- *Step 2*: markers, on screen, in picks and in SVG from pixels. Their SVG
+  markup moved to step 5 (§ OPEN QUESTIONS 8).
+- *Step 3*: dashes, and a border two polygons share drawn once, by the
+  last feature fed that outlines it (§ OPEN QUESTIONS 9). Checked natively
+  and in Chrome's WebGL2 by the spike's dash check (=--check-dashes=, X in
+  the browser).
+- *Step 3's two additions*, built 2026-11-23 and checked natively and in
+  Chrome's WebGL2:
+  - /A far line start keeps its phase/: =Mesh::distances= are =f64=, and
+    the upload gives each run of chained segments a shared =f32= base and
+    each segment its offset (=SEGMENT_BYTES= 40). No jitter between
+    vertices at 1,000 or 5,000 km along; the run is off by one error, up
+    to about a pixel at zoom 20.4, a jump where it meets the next run.
+  - /=MeshBuilder::line_length=/ measures a piece as nazca does, so the
+    next piece's start joins exactly: 0.0 pixels at every level in the
+    dash check, measured by a different tile at the level than the seam's.
+
+- *Step 4*: pattern fills, built 2026-11-24. The repeat comes from the
+  fragment's pixel and the screen centre's place in each class's repeat,
+  reduced in =f64= on the CPU per draw, not from tile coordinates
+  (§ Pattern fills says why). =update_palette= now takes
+  =&mut GpuPalette=. Checked by the spike's pattern check
+  (=--check-patterns=, T in the browser) at z2.3, z14.3 and z20.3, and P
+  or =--patterns= puts a hatch or a stipple over the counties. Views
+  without patterns are byte-identical to step 3's. The same check passes
+  in Chrome's WebGL2.
+
+- *Step 5*: =Symbol::from_svg(markup, size, scale, kind)= behind the
+  =symbols= feature (=resvg= and =usvg= 0.50, fonts off), and the SVG
+  writer writing its markup in =<defs>=, built 2026-11-24. =kind= is an
+  argument, not set after, since it decides what =currentColor= paints.
+  The spike's M or =--markers markup= draws a pin and a badge from markup;
+  its =--svg= matches its =--screenshot= in =resvg= and in Chrome but for
+  the symbols' edges, the same look draws in Chrome's WebGL2, and views
+  without markup are byte-identical to step 4's. The spike now needs
+  =--features gl,symbols=. Decided 2026-11-25 to stay =resvg=, with
+  =raster-images= on, so any static SVG can be a symbol (§ OPEN QUESTIONS
+  1).
+
+- *Step 6*, 2026-11-25: the README's symbols section, its layout example
+  built from =Style::default()= by assignment, an interactive-map example
+  building a =gl::Context=; its three examples type-checked against the
+  API. The version is 0.3.0 in =Cargo.toml=, the lockfiles and the
+  README, and the plans' and =project.org='s status say 0.3.0.
+
+§ CHECKS (/Dashes/, /A far line start/, /Patterns/, /Markup/, /Cost/) has
+the runs and numbers.
+
+- *Step 7's first part, shapes*, built 2026-11-25 as =symbol::vector=:
+  =Vector=, =Part= (=Part::path=, =Part::geometry=), =Paint=, =FillRule=
+  and =Geometry=, the =Sink=; the strict path-data parser, flattening by
+  Wang's formula, a fill's polygons from how its subpaths nest (deleted
+  2026-11-26 with the feathered route), the caps
+  (=MAX_PARTS= 64, =MAX_VERTICES= 16,384) and =Vector::facets=. 27,088
+  icons of nine public sets counted (§ CHECKS, /Vector symbols, from data
+  and SVG/): 25,576 accepted, about 1% of them filling subpaths that
+  cross. Reviewed with the user the same day: parsing strict, a part
+  starting in the class's fill colour, a point a dot the stroke's width,
+  and crossing subpaths must draw, which narrows § OPEN QUESTIONS 7 to
+  the atlas or a feathered outline with a union.
+- *Vector symbols in =Symbols=*, 2026-11-25: =Symbol::from_vector=, of a
+  third kind, =Kind::Vector=, which =Symbols::add= keeps to vector symbols;
+  an id from the same count and no atlas space (=Symbols::rect= and
+  =iter='s rectangle =None=); =sharp_px= unlimited, so =Palette::blurred=
+  never names one, and =check_reach= measuring it by its box. The GPU
+  draws it as a marker and a pattern since its looks (below), and the SVG
+  writer as its shapes.
+- *The rasterizer*, 2026-11-26, =symbol::coverage=: fills by exact area,
+  so crossings fill under either rule, strokes and dots by distance, parts
+  laid in order; =Symbol::rasterize= hands it to an embedder. Within 2
+  pixels of a pentagram's exact areas at 16 to 256 pixels (=resvg= within
+  21), agreeing with =resvg= to under 4 of 255 a pixel on average; 12 to
+  15 µs an icon at 24 pixels drawn at 2, natively. Patterns need it
+  whichever way markers are drawn.
+- *Both antialiasing routes*, 2026-11-26, built and compared (§ CHECKS,
+  /Both routes/): alike to look at, the feathered route 20 times the draw
+  cost natively and 23 in Chrome, refusing crossings and interleaving
+  overlapping markers' parts. *The atlas route chosen* the same day (user
+  decision, § OPEN QUESTIONS 7), the feathered one removed (its commit,
+  =ad04fde=, keeps it), and built as the renderer's /looks/: a vector
+  symbol at a class's size in its colours drawn once into an atlas the
+  renderer holds, named from a palette's row 7 (8 rows now) by an id a
+  repack doesn't change, so =set_symbols= touches no palette; upright, a
+  look lands on whole pixels. The fill's alpha fades the whole marker
+  (user decision), so fading draws nothing. Checked natively and in
+  Chrome's WebGL2 (=--check-vectors out.png=, W; § CHECKS, /Looks/).
+  The fill structure the feathered route triangulated (=structure=, the
+  crossing search) is deleted (user decision); =Part::outline= is now
+  =Part::flatten=, the one flattening.
+- *Vector patterns*, 2026-11-27, as looks too: the symbol drawn at the
+  repeat in the class's colours, named by row 7's second channel, one
+  image one repeat, a texel a pixel, so the repeat is rounded to whole
+  pixels and needs no mipmaps; upright, its texels land on pixels. The
+  pattern check (=--check-patterns=, T) runs for vector symbols beside the
+  pixel ones, and a vector hatch recolours and fades by a palette rewrite;
+  passed natively and in Chrome's WebGL2 (§ CHECKS, /Vector patterns/).
+  P or =--patterns vector= shows the vector hatch over the counties.
+- *Vector symbols in SVG output*, 2026-11-27: an =<svg>= of the box per
+  symbol and class colours drawn, as the looks are keyed, each part a
+  =<path>=, path data as handed in and geometry unthinned; the fill's
+  alpha fades the =<use>=, and a pattern repeats at the screen's rounded
+  size. The spike's =--svg= matches its =--screenshot= in =resvg= and
+  Chrome but for the markers' edges, the vector hatch closer than the
+  pixel one; views without vector symbols write the same SVG as before
+  (§ CHECKS, /SVG output/).
+- *=Symbol::vector_from_svg=*, 2026-11-27, behind =symbols=
+  (=symbol/vector_svg.rs=): any SVG of paths with solid fills and round
+  strokes through =usvg=, transforms applied, =currentColor= the fill
+  slot (found by reading under two colours), the rest refused by name.
+  Drawn, within 1 of 255 on average of =resvg='s drawing; =icon_sets= now
+  counts with it (25,575 of 27,088). The spike's star is read from SVG,
+  its view byte-identical (§ CHECKS, /From SVG/).
+- *The README's vector symbols*, 2026-11-27: a part of § Symbols, the
+  pin built from path data and geometry and a star read from SVG
+  (type-checked and run against the API), and what an embedder needs to
+  know: drawn once into pixels at each size and colours, a size on a zoom
+  curve rounded, strokes round, what =vector_from_svg= refuses, exact in a
+  layout, the caps. The spike's vector options in its run section.
+- *A performance sweep*, 2026-11-27, every mesh, image and check result
+  the same as before (meshes compared by checksum over the US counties at
+  z3, z5 and z7; the spike's screenshots byte for byte; every native check,
+  and T, W and X in Chrome):
+  - /=MeshBuilder::finish=/, matching shared borders, 2.5 to 3.5 times
+    quicker: edges grouped by grid line through a counting sort keyed by
+    a quick hasher of its own, each edge's cuts by binary search where a
+    filter scanned every end on its line, and pieces paired within their
+    line. The counties' 16 tiles at z3 (the ignored test) in 11.8 ms, from
+    24.4.
+  - /=Renderer::upload=/ packs vertices and segments with no allocation
+    each, 4.5 times quicker; a palette's texels likewise; a raster's byte
+    band uploads borrowed, not copied.
+  - /The samplers' texture units/ are set once as each program links, not
+    on every draw.
+  - /A vector look's strokes/ are measured by squared distance, one square
+    root a pixel: a 24-pixel stroked pin draws in 7 µs, from 30.
+  - /The layout example/ needs =symbols= too (its =spike/data.rs= reads
+    SVG since step 5): =--features mlt,symbols=, in =Cargo.toml=, its
+    docs and the README.
+
+** NEXT SESSION
+- *Publish* 0.3.0 to crates.io from the =v0.3.0= tag. It is public; ask
+  first. =cargo publish= warns that the manifest has no =documentation=,
+  =homepage= or =repository=, as 0.2.1's did.
+
+** ALSO OPEN
+- *No check for rasters.* The spike draws one (=--raster=) but checks
+  nothing of it: a =--check-raster= reading the framebuffer, as the
+  others do, would check a categorical band exact per class, a
+  continuous one along its ramp with =nodata= and NaN clear, opacity,
+  an RGBA band, a raster split over two tiles against it whole, a warped
+  mesh, and a pan.
+- *Darker dots at a translucent line's vertices.* Each segment's round end
+  overlaps the next one's, so the line blends twice there. This is a known
+  limit, in plans/rendering.org § BACKENDS, from before this branch and
+  separate from step 3.
+
+** RUNNING THINGS
+- Native: =cargo run --release --features gl,symbols --example spike=. Add
+  =-- --outlines dashed= to start dashed. D cycles the outlines, P the
+  patterns (hatch, stipple, vector hatch), M the markers (colour, mask, markup), H hovers the county
+  picked last, and =--check-dashes= and =--check-patterns= run their checks
+  and exit. =--measure-markers= times the point grid as dots and markers.
+  =--markers vector= opens with vector markers, and =--check-vectors
+  out.png= runs the vector check, writes its view and exits (W in the
+  browser logs its report).
+- Browser: =cd spike-web && wasm-pack build --target web --release=, then
+  =python3 -m http.server= there and open the page. X runs the dash check
+  and T the pattern check, each logging its report to the console; B
+  times markers against dots.
+- Tests: =cargo test --all-features=.
+- The icon count (§ CHECKS, /Vector symbols, from data and SVG/): fetch
+  the nine sets with =npm pack= (names and versions there), list
+  =set<TAB>directory= lines in a file, and run
+  =NAZCA_ICONS=<file> cargo test --release --features symbols --lib --
+  --ignored icon_sets --nocapture=.

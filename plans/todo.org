@@ -7,9 +7,4 @@ Live list of what's open right now. Each entry is just a link to its real
 plan/section for detail; check it off and remove it once the item ships or is
 shelved.
 
-The v1 slice is built.
-
-- [ ] [[file:gl-context.org][gl-context.org]] -- a nazca-owned GL context
-  type, awaiting a decision (§ OPEN QUESTIONS).
-- [ ] [[file:custom-symbols.org][custom-symbols.org]] -- markers, dashes and
-  pattern fills, awaiting decisions (§ OPEN QUESTIONS).
+Nothing is open right now. The v1 slice is built.
