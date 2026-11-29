@@ -20,8 +20,8 @@ Current version: 0.3.0.
     meshes under one byte budget.
 -   **The default build is standard-library only.** WKB reading,
     preparation, the tile cache, the camera and the SVG backend need no
-    other crate. The GPU backend adds `glow`, and symbols from SVG markup add
-    `resvg`. The `mvt` and `mlt` decoders are hand-written and add nothing.
+    other crate. The GPU backend adds `glow`, and symbols from SVG add
+    `resvg` and `usvg`. The `mvt` and `mlt` decoders are hand-written and add nothing.
     Any dependency is pure Rust and builds for `wasm32-unknown-unknown`
     unmodified.
 -   **Compose rather than embed.** Nazca does not read files, fetch tiles,
@@ -221,7 +221,8 @@ svg.symbols(&symbols);                  // or a layout's
     images.
 -   **In a layout**, each symbol used is written once: as its markup if
     `Symbol::from_svg` made it, cleaned of scripts, styles and external
-    references and its ids made unique, or else as a PNG. Markers are
+    references and its ids made unique, as its shapes if it is a vector
+    symbol (below), or else as a PNG. Markers are
     `<use>`s of it, patterns `<pattern>`s, and dashes `stroke-dasharray`.
 
 A **vector symbol** is shapes rather than pixels, so it is sharp at every
