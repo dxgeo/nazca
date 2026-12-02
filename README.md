@@ -289,7 +289,9 @@ let star = symbols.add(Symbol::vector_from_svg(STAR_SVG)?)?;
     vertex. So it is exact at any print size, as long as geometry's curves
     were fed finely enough; `Vector::facets` says where they would show
     facets at a given size, for the author to judge: a part, a vertex and
-    about how many pixels off.
+    about how many pixels off. `svg::vector_svg` writes that element for
+    an embedder writing SVG of its own, to place with a `<use>` or in a
+    `<pattern>` as the layout does.
 -   **Limits.** At most 64 parts a symbol and 16,384 vertices a part, its
     curves flattened at the size drawn, each an error naming the part, so a
     symbol built from data can't grow without bound. `Symbol::rasterize`

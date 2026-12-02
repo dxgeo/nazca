@@ -48,7 +48,8 @@
 //!   fading the `<use>` as for a colour symbol. Path data is written as it
 //!   was handed in, curves and all, and geometry with every vertex it was
 //!   handed, a point a stroke of no length with round caps, so either is
-//!   exact at any size. A point is written by the tile whose own area
+//!   exact at any size; [`vector_svg`] writes that element for an
+//!   embedder's own SVG. A point is written by the tile whose own area
 //!   holds it, so a point in a neighbour's guard band too is written once,
 //!   not once from each.
 //!
@@ -457,10 +458,7 @@ fn pattern_element(id: &str, box_: [f64; 2], cell: [f64; 2], camera: &Camera, co
 }
 
 /// The id of `vector`, symbol `sid`, drawn in the colours of a class styled
-/// `style`, adding its element to `defs` the first time: an `<svg>` of its
-/// box in its own units, which clips to it as on screen, each part a
-/// `<path>` painted as the GPU's looks are. The fill slot is opaque, the
-/// fill's alpha fading the `<use>` that places it instead.
+/// `style`, adding its element ([`vector_svg`]) to `defs` the first time.
 fn look(looks: &mut BTreeMap<(u16, [u32; 7]), String>, defs: &mut Vec<String>, sid: u16, vector: &Vector, style: &Style) -> String {
     let ([r, g, b, _], line) = (style.fill, style.line);
     let key = (sid, [r, g, b, line[0], line[1], line[2], line[3]].map(f32::to_bits));
@@ -468,6 +466,24 @@ fn look(looks: &mut BTreeMap<(u16, [u32; 7]), String>, defs: &mut Vec<String>, s
         return id.clone();
     }
     let id = format!("sym{sid}-{}", looks.range((sid, [0; 7])..=(sid, [u32::MAX; 7])).count());
+    defs.push(format!("{}\n", vector_svg(vector, &id, style.fill, style.line)));
+    looks.insert(key, id.clone());
+    id
+}
+
+/// `vector` as an SVG element with the id `id`, in a class's `fill` and
+/// `line` colours, as [`SvgWriter`] writes it into `<defs>`: an `<svg>` of
+/// its box in its own units, which clips to it as on screen, each part a
+/// `<path>` painted as the GPU's looks are. The fill slot is opaque, the
+/// fill's alpha left out: a writer fades the `<use>` that places it by the
+/// alpha instead, as for a colour symbol, and a pattern by its fill. Path
+/// data is written as it was handed in, curves and all, and geometry with
+/// every vertex, so either is exact at any size. `id` is written as given,
+/// but for `&`, `<` and `"`, escaped; making it unique in the document is
+/// the caller's.
+pub fn vector_svg(vector: &Vector, id: &str, fill: [f32; 4], line: [f32; 4]) -> String {
+    let [r, g, b, _] = fill;
+    let id = id.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
     let [x0, y0, w, h] = vector.view_box().map(fine);
     let mut element = format!(r#"<svg id="{id}" width="{w}" height="{h}" viewBox="{x0} {y0} {w} {h}">"#);
     let colour = |paint: Paint| match paint {
@@ -546,10 +562,8 @@ fn look(looks: &mut BTreeMap<(u16, [u32; 7]), String>, defs: &mut Vec<String>, s
             }
         }
     }
-    element.push_str("</svg>\n");
-    defs.push(element);
-    looks.insert(key, id.clone());
-    id
+    element.push_str("</svg>");
+    element
 }
 
 /// A polyline of outline segments being written: its class, the vertex it
@@ -1199,6 +1213,18 @@ mod tests {
         assert!(out.contains(r##"width="10" height="3" patternTransform="##), "{out}");
         assert!(out.contains(r##"scale(0.8,0.666667)"><use href="#sym1-0"/></pattern>"##), "{out}");
         assert!(out.contains(".f1-4{fill:url(#pat1-4);opacity:0.25;stroke:none;fill-rule:nonzero}"), "{out}");
+
+        // `vector_svg` writes each element as the writer does, the fill's
+        // alpha left out, so a faded class's is its opaque one's.
+        let vector = symbols.get(pin).and_then(Symbol::vector).unwrap();
+        for (id, fill) in [("sym0-0", [0.0, 0.0, 1.0, 1.0]), ("sym0-1", [0.0, 1.0, 0.0, 1.0]), ("sym0-0", [0.0, 0.0, 1.0, 0.5])] {
+            let element = vector_svg(vector, id, fill, [1.0, 0.0, 0.0, 1.0]);
+            assert!(element.starts_with(&format!(r#"<svg id="{id}" "#)) && element.ends_with("</svg>"), "{element}");
+            assert!(out.contains(&format!("{element}\n")), "{element}\n{out}");
+        }
+        // An id is escaped where it would end its attribute.
+        let element = vector_svg(vector, r#"a"b<&"#, [0.0; 4], [0.0; 4]);
+        assert!(element.starts_with(r#"<svg id="a&quot;b&lt;&amp;" "#), "{element}");
     }
 
     /// Writes a point of class 1, and a square of class 2 around it, with
