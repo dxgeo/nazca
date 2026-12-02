@@ -260,7 +260,9 @@ Vector symbols, shapes from path data or a =Sink=, are held in =Symbols=
 and rasterized (step 7, 2026-11-25 and 26), and the GPU draws them as
 markers and patterns, each class's look drawn once into an atlas the
 renderer holds (2026-11-26 and 27); SVG output writes their shapes,
-and =Symbol::vector_from_svg= reads them from SVG (2026-11-27).
+and =Symbol::vector_from_svg= reads them from SVG (2026-11-27). Through a
+zoom gesture the embedder can hold patterns and dashes at the scale it
+started at, so they zoom with the map (0.4.1, plans/zoom-hold.org).
 
 /Zoom-dependent values, 2026-10-30:/ a =circle-radius= can follow
 =["interpolate", ["linear"], ["zoom"], 3, 1, 10, 5]=. =style::interpolate(stops,

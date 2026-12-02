@@ -2,17 +2,30 @@
 #+AUTHOR: Daniel Okuniewicz Jr.
 
 * Handoff
-Written 2026-11-29, as 0.3.0 merges into =main=. What is open lives in
-[[file:plans/todo.org][plans/todo.org]], and why each piece is shaped the way it is lives in
-[[file:plans/custom-symbols.org][plans/custom-symbols.org]], the plan the =custom-symbols= branch built for 0.3.0.
+Written 2026-11-29, as 0.3.0 merged into =main=; brought up to 0.4.1
+2026-12-02. What is open lives in [[file:plans/todo.org][plans/todo.org]], and why each piece is
+shaped the way it is lives in [[file:plans/custom-symbols.org][plans/custom-symbols.org]], the plan the
+=custom-symbols= branch built for 0.3.0, and [[file:plans/zoom-hold.org][plans/zoom-hold.org]] for 0.4.1.
 
 ** WHERE IT STANDS
-Custom symbols' steps 0 to 7 are built, merged into =main= through pull
-request 1 and tagged =v0.3.0= (2026-11-29), its message the release notes
-in the pull request's description. The user ran the spike in Safari's
-WebGL2 the same day. docs.rs builds every feature
-(=[package.metadata.docs.rs] all-features = true=). Not yet published to
-crates.io. What each step built:
+- *0.4.1* (=cc53bc7=, 2026-12-02, not tagged or pushed): a zoom hold.
+  =Renderer::set_hold(Option<Hold>)= draws patterns and dashes as at the
+  scale a zoom gesture started at, so they zoom with the map instead of
+  strobing, blended out by the hold's weight when the gesture ends. Each
+  class's places in its repeat moved from a uniform array to a uniform
+  buffer at binding 0. With no hold every frame is 0.4.0's, byte for
+  byte. Checked natively (=--check-hold=) and in Chrome's WebGL2 in an
+  embedding map (plans/zoom-hold.org § CHECKS).
+- *0.4.0* (=37fc986=, tagged =v0.4.0= and pushed, 2026-12-02):
+  =Vector::facets= returns a =Facet= for each bend that would show (its
+  part, the vertex and the gap in pixels) in place of the parts' indices,
+  for an author to judge.
+- *0.3.0* (tagged =v0.3.0=, 2026-11-29), published to crates.io the same
+  day: custom symbols' steps 0 to 7, merged into =main= through pull
+  request 1, its message the release notes in the pull request's
+  description. The user ran the spike in Safari's WebGL2 the same day.
+  docs.rs builds every feature (=[package.metadata.docs.rs] all-features =
+  true=). What each step built:
 
 - *Step 0*: nazca's own =gl::Context=.
 - *Step 1*: symbols, the atlas and the 256 x 7 palette (8 rows since step
@@ -157,9 +170,12 @@ the runs and numbers.
     docs and the README.
 
 ** NEXT SESSION
-- *Publish* 0.3.0 to crates.io from the =v0.3.0= tag. It is public; ask
-  first. =cargo publish= warns that the manifest has no =documentation=,
+- *Publishing* 0.4.0, then 0.4.1, is the user's to do (said 2026-12-02);
+  neither is on crates.io, and 0.4.1 is neither pushed nor tagged.
+  =cargo publish= warns that the manifest has no =documentation=,
   =homepage= or =repository=, as 0.2.1's did.
+- *Dashes fade or switch* when a zoom hold ends, to judge by eye
+  (plans/zoom-hold.org § OPEN QUESTIONS 1).
 
 ** ALSO OPEN
 - *No check for rasters.* The spike draws one (=--raster=) but checks
@@ -181,7 +197,8 @@ the runs and numbers.
   and exit. =--measure-markers= times the point grid as dots and markers.
   =--markers vector= opens with vector markers, and =--check-vectors
   out.png= runs the vector check, writes its view and exits (W in the
-  browser logs its report).
+  browser logs its report). =--check-hold= checks the zoom hold and
+  exits; it has no key in the browser.
 - Browser: =cd spike-web && wasm-pack build --target web --release=, then
   =python3 -m http.server= there and open the page. X runs the dash check
   and T the pattern check, each logging its report to the console; B

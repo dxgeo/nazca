@@ -143,7 +143,7 @@ Measured against =src/= at 0.2.1:
   drawn smaller stays smooth. Drawn larger than its pixels divided by its
   scale, it blurs: the embedder adds it again at a larger size, and a
   palette can be asked which classes draw a symbol past that size
-  (=Palette::blurred=), as =Symbol::facets= names faceted curves.
+  (=Palette::blurred=), as =Vector::facets= says where curves show facets.
 - *Mipmaps stop at a quarter.* Decided 2026-11-21 (user decision). The
   mipmaps are built from the whole atlas, so a level whose texels average
   across two symbols' slots mixes one symbol's pixels into the other's
@@ -366,7 +366,8 @@ Ruled out:
   lengths are pixels and their phase is a distance along the line, so a
   long line gains dashes as the camera zooms in, and they flow out from its
   start. Keeping both would need dashes in map units, which grow and shrink
-  with the zoom.
+  with the zoom. Through a zoom gesture, a zoom hold does that (0.4.1,
+  plans/zoom-hold.org).
 - *Picking ignores dashes*: a click in a gap still picks the line. A gap
   is a few pixels, and a line that can't be clicked between its dashes is
   harder to use than one that can.
@@ -408,21 +409,24 @@ Ruled out:
 *** Pattern fills
 - *=FILL_FS= samples a pattern* where the class has one: the repeat is
   anchored to the map and sized in pixels, so it doesn't swim as the map
-  pans and keeps its size at every zoom. A repeat is the symbol's box, its
-  longest side =repeat=, laid along the map's axes, so it turns with the
-  map, with a repeat's top left corner at the map's origin. Built
+  pans and keeps its size at every zoom. Through a zoom that slides it
+  over the map, which a zoom hold stops (0.4.1, plans/zoom-hold.org). A
+  repeat is the symbol's box, its longest side =repeat=, laid along the
+  map's axes, so it turns with the map, with a repeat's top left corner
+  at the map's origin. Built
   2026-11-24 otherwise than proposed: the proposal took a grid origin off
   each tile's origin and passed it with the tile's matrix. The shader
   instead finds the repeat from the fragment's pixel (=gl_FragCoord=),
   turned onto the map's axes, plus where the screen's centre lies in the
   class's repeat, reduced in =f64= on the CPU for each draw
   (=style::pattern_phase=, an =f32= pair a class in a 128 =vec4= uniform
-  array). So no tile's coordinates enter it: tiles meet without a seam,
-  and a stand-in ancestor, whose coordinates are coarse at a deep zoom,
-  draws it as finely. A per-tile offset couldn't be reduced once for all
-  classes, each repeat being its own size; reduced in the shader, the
-  centre's distance from the origin, 10^8 pixels at street level, is past
-  what an =f32= holds. The renderer therefore keeps each palette's
+  array; since 0.4.1 a =vec4= a class in a uniform buffer, unheld and held,
+  plans/zoom-hold.org). So no tile's coordinates enter it: tiles meet
+  without a seam, and a stand-in ancestor, whose coordinates are coarse
+  at a deep zoom, draws it as finely. A per-tile offset couldn't be
+  reduced once for all classes, each repeat being its own size; reduced
+  in the shader, the centre's distance from the origin, 10^8 pixels at
+  street level, is past what an =f32= holds. The renderer therefore keeps each palette's
   patterned classes and each symbol's size on the CPU, and
   =update_palette= takes =&mut GpuPalette=, one more break for 0.3.0's
   notes.
@@ -448,7 +452,8 @@ Ruled out:
   from the image's size, and it needs no mipmaps. Upright, the fragment's
   place in the repeat is snapped to a texel's centre, so the pattern shows
   the rasterizer's coverage exactly and moves a pixel at a time, as an
-  upright vector marker does; turned, it is resampled. Its alpha is
+  upright vector marker does; turned, or held at another scale
+  (plans/zoom-hold.org), it is resampled. Its alpha is
   multiplied by the fill's, so fading it draws nothing, and a marker and
   a pattern at the same size in the same colours share a look.
 
@@ -512,6 +517,10 @@ It also lets an embedder build symbols from data rather than images.
   more than 0.1 pixels at that size, the gap taken as /L/ θ / 8 for
   segments of length /L/. An embedder calls it with the size and resolution
   of its largest output, to warn an author before a print shows the facets.
+  Built as =Vector::facets=; since 0.4.0 it returns a =Facet= for each bend
+  that would show, its part, the vertex in box units and the gap in
+  pixels, rather than the parts: the vertices alone can't tell a coarse
+  curve from a shallow corner meant as one, so the author judges each.
 - *Picking follows the shapes*: a part picks where it draws, so a click
   between a pin's parts picks what lies under it.
 - *Limits the embedder can rely on*: parts per symbol and vertices per part

@@ -1,0 +1,155 @@
+#+TITLE: Plan: A Zoom Hold for Patterns and Dashes
+#+AUTHOR: Daniel Okuniewicz Jr.
+#+DATE: {{{time(%Y-%m-%d)}}}
+
+* A Zoom Hold for Patterns and Dashes
+
+** STATUS -- decided 2026-12-02 (user decision), built 2026-12-02
+Built as below and committed as 0.4.1 (=cc53bc7=), not yet published. It is
+an addition to the public API: with no hold, every frame is 0.4.0's.
+Checked natively and in Chrome's WebGL2 (§ CHECKS). § OPEN QUESTIONS has
+what is left: whether dashes fade or switch when a hold ends, and long
+gestures.
+
+** THE PROBLEM
+An embedder that zooms smoothly, a step a frame, sees pattern fills
+shimmer and strobe through the zoom, and dashes do the same along long
+lines.
+
+- *Patterns.* A pattern's repeat is =repeat= pixels at every zoom, laid
+  from the map's origin (plans/custom-symbols.org § Pattern fills). A
+  point's place in its repeat is its pixels from the origin, modulo the
+  repeat (=style::pattern_phase=). A zoom step changes those pixels by the
+  change in scale times their count, so the pattern slides over the map by
+  that much. At zoom 10 a view is about 260,000 pixels from the origin: a
+  1% step slides the pattern about 2,600 pixels, a place in the repeat
+  effectively at random each frame.
+- *Dashes.* A dash's place is its pixels along its line from the line's
+  start (=LINE_VS='s =v_start=), so a zoom step slides it by the change in
+  scale times its pixels along. Smooth near a line's start; far along a
+  long line or a ring, a slide comparable to the pattern each step.
+
+No pattern can at once keep its size on screen, move with the map as it
+pans, stay put on the map through a zoom, and depend on the camera alone
+(so a reload or an SVG export draws what the screen did). Fixed to the map
+through a zoom, it grows and shrinks with it; keeping its size, it slides.
+The choice is when it does which, and about what point it slides.
+
+** OPTIONS CONSIDERED
+1. *Repeats fixed in map units per level.* The repeat is =repeat= pixels
+   at each whole level and grows with the map between them, snapping at
+   each level, or with two levels' patterns blended so nothing snaps (for a
+   hatch, the lines between fade in as the spacing doubles). Stateless and
+   one mechanism for dashes too, but the repeat is exact only at whole
+   levels, and a still map between them draws a pattern at another size.
+2. *A phase carried from frame to frame*, anchored at each gesture's focal
+   point. The size is always exact, but the phase depends on the camera's
+   path, so a reload or an export can differ from the screen by up to a
+   repeat, and each line would need its own anchor for dashes.
+3. *A hybrid*: anchored at the focus through a gesture, gliding back to
+   the origin's phase after. Still frames as now, but a glide at each end
+   and no answer for dashes.
+4. *A hold at the gesture's starting scale*, chosen (2026-12-02, user
+   decision): through a gesture the embedder names the scale it started
+   at, and nazca draws patterns and dashes as at that scale, so they zoom
+   with the map; when it ends, the embedder fades the hold out. Still
+   frames are exactly as before and match SVG output, the gesture's state
+   is the embedder's, and one mechanism covers patterns and dashes. The
+   cost is the change at the gesture's end, from the held size back to the
+   exact one, which the fade softens.
+
+** DESIGN
+- *=gl::Hold { units_per_px, weight }=*, =#[non_exhaustive]=, made by
+  =Hold::new=, =None= for a scale that isn't a positive number or a weight
+  that isn't finite. *=Renderer::set_hold(Option<Hold>)=* keeps it for
+  every draw until set again. A weight of 1 draws held, 0 unheld; it is
+  clamped to that at draw time, and a hold of weight 0, or one whose
+  fields were set out of range, draws as none. Not on =Camera=, whose
+  fields are public and built by struct literal, and not a draw argument,
+  which would change four signatures: the setter adds without breaking.
+- *Held pixels.* The ratio of the camera's scale to the held one turns a
+  screen pixel into held pixels. A pattern's place in its repeat is the
+  held phase plus the fragment's pixels from the screen's centre, scaled
+  by the ratio before they are turned onto the map's axes, so the place
+  is worked out as the unheld one is. The held phase is
+  =style::pattern_phase= of the camera at the held scale, reduced in
+  =f64= as the unheld one is. A dash's start is its run's base and offset
+  in held pixels (=u_held_unit_px=), its place along the segment scaled
+  by the ratio, and the gap scaled back to screen pixels, so caps stay
+  round at the line's width.
+- *A hold at the camera's own scale draws exactly as none.* The phases are
+  equal bit for bit and the ratio is exactly 1, and a vector look keeps
+  its whole-pixel snap at a ratio of exactly 1, so a gesture starts
+  without a jump. At any other ratio a look's texel is no pixel: it is
+  sampled filtered (bilinear, no mipmaps), so a held vector pattern goes
+  soft once the scale moves, by up to half a pixel on the first frame.
+  Raster patterns already sample mipmaps by their gradient, which scales
+  by the ratio.
+- *The blend is in the shader*, by the weight, in the one draw: the fill
+  samples the unheld and the held places and mixes them, and a dashed
+  line mixes the two coverages. Two draws would blend a translucent fill
+  or line twice. With weight 0 the held sample is skipped, and with 1 the
+  unheld one.
+- *Phases in a uniform buffer.* Each class's unheld and held places, a
+  =vec4= a class, go to the fill program in a =std140= block, =Phases {
+  vec4 u_phases[256]; }= at binding 0, written for each draw with
+  patterns, in place of the 0.4.0 =u_phase= array of 128 =vec4=s.
+  Doubling that array would take the fill shader past the default
+  uniforms' guaranteed room (256 =vec4=s in OpenGL 3.3; some phones
+  report 256 in WebGL2). The block must have a buffer for every draw
+  through the fill program, so a screen or state draw binds it whether or
+  not a class reads it. Draws now set the uniform buffer at binding 0, as
+  they set the program, arrays and textures.
+- *Not held*: picking, which ignores patterns and dashes, and the SVG
+  writer, as a layout is a still frame. An export mid-gesture would need
+  the hold there too, an addition if it is ever wanted.
+
+** CHECKS
+Run 2026-12-02 on an Apple silicon Mac, OpenGL 4.1 over Metal, unless
+said.
+
+- *No hold is 0.4.0.* Fifteen spike screenshots (hatch, stipple and vector
+  patterns upright, turned 30° and zoomed; dashed, dotted and translucent
+  outlines at two zooms) are byte-identical to 0.4.0's. A first build was
+  off by 1 at about 30 pixels of each turned view, from the compiler
+  contracting a reshaped expression differently; the unheld place keeps
+  0.4.0's expression, and they match.
+- *The spike's =--check-hold=* reads the framebuffer, at 0° and 30°, for
+  pixel and vector patterns of four coloured quarters:
+  - held at the camera's scale with weight 1, and with weight 0, every
+    pixel as unheld, patterns and dashes;
+  - zoomed 1.37 times in and 0.62 out about points off the centre, held,
+    each pixel checked (11,000 to 66,000 a case) shows the quarter its map
+    point lies in at the held scale; unheld, most of the same pixels
+    don't;
+  - half held, each pixel the unheld and the held quarter blended half
+    and half;
+  - a line dashed 12 on and 12 off, held through the same zooms, each
+    pixel a dash or a gap as its point along the line says at the held
+    scale.
+- *Unit tests* (=gl.rs=): unheld phases are 0.4.0's; =Hold::new= and when
+  a hold draws; held phases at the camera's scale equal unheld bit for
+  bit; through a 120-step wheel gesture with a pan, a held pattern's place
+  at fixed map points stays within 0.002 pixels, where unheld it slides
+  more than 5.
+- *Chrome's WebGL2* on macOS at a pixel ratio of 2, in an embedding map
+  holding from a gesture's first wheel event and fading the weight from 1
+  to 0 over 150 ms, starting 150 ms after the last: a county pattern
+  zoomed 60 wheel steps, the median share of pixels changing within 10
+  CSS pixels of the cursor fell from 51% to 2.6% a step (90th percentile
+  9.9%). Its still-frame tile seam, pattern legend, SVG, dashed outline
+  and marker checks pass.
+
+** OPEN QUESTIONS
+1. *Dashes fade or switch when a hold ends?* The blend shows a dash at
+   half alpha in two places at once for the fade's length. Built to fade,
+   as patterns do; to be judged by eye in a browser (the automated one
+   draws about a frame a second). If they should switch, dashes ignore the
+   weight.
+2. *Long gestures.* Held through a long zoom, a pattern shrinks until it
+   aliases (a look sampled bilinear past half size skips texels) or grows
+   sparse, and dashes likewise. Left until it shows in use. Should it, the
+   hold can blend two patterns a doubling apart, anchored at the held
+   scale, so the size on screen stays within half and twice the repeat:
+   option 1's blend inside a hold, stateless given the held scale and
+   with no change to the API.
