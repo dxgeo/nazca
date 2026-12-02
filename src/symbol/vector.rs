@@ -264,39 +264,62 @@ impl Vector {
         self.view_box[2].max(self.view_box[3]) / size_px
     }
 
-    /// The geometry parts that show facets with the box's longest side
-    /// `size_px`: where two segments turn by less than 30° they stand for a
-    /// curve, and miss it by about L θ / 8 for segments of length L turning
-    /// by θ, which here passes [`FACET_PX`]. An embedder calls it with the
-    /// size and resolution of its largest output, to warn an author before a
-    /// print shows them. Path data's curves are flattened to the size drawn,
-    /// and written exactly, so never show facets.
-    pub fn facets(&self, size_px: f64) -> Vec<usize> {
+    /// Where geometry parts show facets with the box's longest side
+    /// `size_px`, part by part and in the order the vertices were fed: where
+    /// two segments turn by less than 30° they stand for a curve, and miss
+    /// it by about L θ / 8 for the longer of them, L, turning by θ, which
+    /// here passes [`FACET_PX`]. An embedder calls it with the size and
+    /// resolution of its largest output, to warn an author before a print
+    /// shows them. Path data's curves are flattened to the size drawn, and
+    /// written exactly, so never show facets.
+    ///
+    /// The vertices alone can't say what was meant, so each facet says
+    /// where it is, for an author to judge. A shallow corner meant as one
+    /// is named, as where a straight side leaves a circle, and so is a
+    /// straight side meeting a curve's last chord at a tangent; a curve
+    /// sampled unevenly, as a polygon's buffer is, may miss by several times
+    /// the gap given, its turns split between bends.
+    pub fn facets(&self, size_px: f64) -> Vec<Facet> {
         let px = 1.0 / self.units_per_px(size_px);
-        let faceted = |pts: &[[f64; 2]], closed: bool| {
+        let mut facets = Vec::new();
+        let mut faceted = |part: usize, pts: &[[f64; 2]], closed: bool| {
             let n = pts.len();
             let turns = if closed { n } else { n.saturating_sub(2) };
-            (0..turns).any(|i| {
+            for i in 0..turns {
                 let [a, b, c] = [pts[i], pts[(i + 1) % n], pts[(i + 2) % n]];
                 let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
                 let (lu, lv) = (u[0].hypot(u[1]), v[0].hypot(v[1]));
                 if lu == 0.0 || lv == 0.0 {
-                    return false;
+                    continue;
                 }
                 let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs();
-                turn < CURVE_TURN && lu.max(lv) * px * turn / 8.0 > FACET_PX
-            })
-        };
-        (self.parts.iter().enumerate())
-            .filter(|(_, part)| match &part.shape {
-                Shape::Geometry { polygons, lines, .. } => {
-                    polygons.iter().flatten().any(|r| r.len() >= 3 && faceted(r, true)) || lines.iter().any(|l| faceted(l, false))
+                let gap_px = lu.max(lv) * px * turn / 8.0;
+                if turn < CURVE_TURN && gap_px > FACET_PX {
+                    facets.push(Facet { part, at: b, gap_px });
                 }
-                Shape::Path { .. } => false,
-            })
-            .map(|(i, _)| i)
-            .collect()
+            }
+        };
+        for (i, part) in self.parts.iter().enumerate() {
+            if let Shape::Geometry { polygons, lines, .. } = &part.shape {
+                polygons.iter().flatten().filter(|r| r.len() >= 3).for_each(|r| faceted(i, r, true));
+                lines.iter().for_each(|l| faceted(i, l, false));
+            }
+        }
+        facets
     }
+}
+
+/// Where a geometry part shows a facet: see [`Vector::facets`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Facet {
+    /// The part's index in [`Vector::parts`].
+    pub part: usize,
+    /// The vertex where the two segments turn, in box units.
+    pub at: [f64; 2],
+    /// How far, in pixels at the size asked, the segments miss the curve
+    /// they stand for, about.
+    pub gap_px: f64,
 }
 
 /// Geometry for a [`Part`], fed as a [`Sink`] in box units (Y down). A
@@ -865,11 +888,28 @@ mod tests {
             Part::geometry(g).unwrap()
         };
         let v = Vector::new([0.0, 0.0, 60.0, 60.0], vec![part(32), part(128), Part::path("M0 0 A30 30 0 0 1 60 0").unwrap()]).unwrap();
-        assert_eq!(v.facets(60.0), [0]);
+        let parts = |size_px: f64| {
+            let mut parts: Vec<usize> = v.facets(size_px).iter().map(|f| f.part).collect();
+            parts.dedup();
+            parts
+        };
+        let facets = v.facets(60.0);
+        assert_eq!(facets.len(), 32);
+        assert!(facets.iter().all(|f| f.part == 0 && (f.gap_px - 0.144).abs() < 0.001));
+        assert_eq!(facets[0].at, disc(30.0, 30.0, 30.0, 32)[1]);
         // Printed twenty times larger, the finer disc shows them too; drawn
         // a quarter the size, neither.
-        assert_eq!(v.facets(1200.0), [0, 1]);
+        assert_eq!(parts(1200.0), [0, 1]);
         assert!(v.facets(15.0).is_empty());
+        // A pin: where its straight sides leave a fine circle for the tip
+        // they turn by 6°, meant, and are named there and only there.
+        let d = disc(16.0, 11.0, 9.0, 128);
+        let pin: Vec<[f64; 2]> = d[52..].iter().chain(&d[..=12]).copied().chain([[16.0, 31.0]]).collect();
+        let mut g = Geometry::new();
+        crate::wkb::read(&wkb_polygon(&[&pin]), &mut g).unwrap();
+        let facets = Vector::new([0.0, 0.0, 32.0, 32.0], vec![Part::geometry(g).unwrap()]).unwrap().facets(118.11);
+        assert_eq!(facets.iter().map(|f| f.at).collect::<Vec<_>>(), [d[12], d[52]]);
+        assert!(facets.iter().all(|f| (f.gap_px - 0.79).abs() < 0.01), "{facets:?}");
         // A square's corners turn by 90°, and are corners.
         let mut g = Geometry::new();
         crate::wkb::read(&wkb_polygon(&[&[[0.0, 0.0], [60.0, 0.0], [60.0, 60.0], [0.0, 60.0]]]), &mut g).unwrap();

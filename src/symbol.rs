@@ -56,7 +56,7 @@ mod coverage;
 pub mod vector;
 #[cfg(feature = "symbols")]
 mod vector_svg;
-pub use vector::{FillRule, Geometry, Paint, Part, Vector};
+pub use vector::{Facet, FillRule, Geometry, Paint, Part, Vector};
 
 /// The largest atlas side, in pixels: WebGL2's guaranteed texture size.
 pub const ATLAS_MAX: u32 = 2048;

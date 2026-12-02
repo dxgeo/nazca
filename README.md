@@ -6,7 +6,7 @@ WebAssembly. Geometry is prepared once into tiles, then either redrawn every
 frame by the GPU backend or written once at print resolution by the SVG
 backend.
 
-Current version: 0.3.0.
+Current version: 0.4.0.
 
 
 ## PHILOSOPHY
@@ -279,8 +279,9 @@ let star = symbols.add(Symbol::vector_from_svg(STAR_SVG)?)?;
 -   **In a layout** a vector symbol is written as its shapes, once for each
     class's colours: path data as it was handed in, geometry with every
     vertex. So it is exact at any print size, as long as geometry's curves
-    were fed finely enough; `Vector::facets` names the parts that would
-    show facets at a given size.
+    were fed finely enough; `Vector::facets` says where they would show
+    facets at a given size, for the author to judge: a part, a vertex and
+    about how many pixels off.
 -   **Limits.** At most 64 parts a symbol and 16,384 vertices a part, its
     curves flattened at the size drawn, each an error naming the part, so a
     symbol built from data can't grow without bound. `Symbol::rasterize`
