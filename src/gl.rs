@@ -7,8 +7,9 @@
 //! natively), which every call here takes. `glow` is not part of the API.
 //! An embedder with GL calls of its own keeps its own binding over the same
 //! context; no handle passes between the two. Draws set the bindings they
-//! use (program, arrays, textures, stencil function), but the frame's state
-//! is set once, by [`Renderer::begin_frame`]: calls of the embedder's own
+//! use (program, arrays, textures, the uniform buffer at binding 0, stencil
+//! function), but the frame's state is set once, by
+//! [`Renderer::begin_frame`]: calls of the embedder's own
 //! between it and the frame's last draw restore what they change of the
 //! viewport, blending, the stencil, depth and scissor tests, face culling
 //! and the bound framebuffer.
@@ -41,6 +42,17 @@
 //!   whose partner draws the same stretch of a shared border
 //!   ([`Mesh::partners`]) collapses wherever the partner is drawn: its class
 //!   has a line, and in a state draw it holds the state.
+//! - *A zoom hold* ([`Renderer::set_hold`]) draws patterns and dashes as at
+//!   another scale, so they zoom with the map instead of sliding over it.
+//!   A pattern's place in its repeat and a dash's in its pattern are found
+//!   in that scale's pixels, a screen pixel scaled by the ratio of the
+//!   camera's scale to the held one; a held pattern's place is reduced in
+//!   `f64` as an unheld one's is, from the camera at the held scale. Each
+//!   class's two places, unheld and held, go to the fill program in a
+//!   uniform buffer, which leaves the default uniforms the room they had.
+//!   Between none and a full hold, the fragment shader blends the unheld
+//!   and the held drawing by the hold's weight, in the one draw, so a
+//!   translucent fill or line blends once.
 //! - *Points* are an instanced quad each, drawn by one program: a round dot
 //!   in the fill colour, or, where the class has a [`crate::Marker`], its
 //!   symbol sized by the point size, placed by its anchor and turned against
@@ -120,6 +132,8 @@ const STATE_ROW: usize = 1024;
 const PALETTE_ROWS: i32 = 8;
 /// Symbol ids a row of the symbol table; each takes two texels.
 const SYMBOL_ROW: usize = 256;
+/// The uniform buffer binding `FILL_FS`'s `Phases` block reads from.
+const PHASES_BINDING: u32 = 0;
 
 // Prepended to a vertex shader for a state draw. Ids wrap as `uint`s, so a
 // span may run past the top of the range; any id outside it holds no state.
@@ -173,8 +187,42 @@ uniform highp sampler2D u_looks;
 uniform highp sampler2D u_drawn;
 uniform vec2 u_viewport;
 uniform vec2 u_turn;
-uniform vec4 u_phase[128];
+// Each class's place in its repeat, unheld then held.
+layout(std140) uniform Phases {
+    vec4 u_phases[256];
+};
+// The hold: held pixels a screen pixel, and its weight, 0 for none.
+uniform vec2 u_hold;
 out vec4 o_color;
+// The pattern's colour at `q`, a place in the repeat in pixels `scale`
+// screen pixels wide: 1 unheld, the hold's ratio held.
+vec4 sample_repeat(vec2 q, float scale, vec4 rect, bool drawn, vec2 cell, float repeat) {
+    // Upright, a look's texels land on whole pixels, as a marker's do: the
+    // pattern shows its exact coverage and moves a pixel at a time. Held
+    // at another scale, a texel is no pixel, and is filtered.
+    if (drawn && abs(u_turn.y) < 1e-4 && u_turn.x > 0.0 && scale == 1.0) q = floor(q) + 0.5;
+    // In repeats, Y down as the image's rows run.
+    vec2 w = vec2(q.x, -q.y) / cell;
+    if (drawn) {
+        // Not mipmapped, and kept to the middle of the look's edge texels.
+        vec2 uv = clamp(rect.xy + fract(w) * rect.zw, rect.xy + 0.5, rect.xy + rect.zw - 0.5);
+        return textureLod(u_drawn, uv / vec2(textureSize(u_drawn, 0)), 0.0);
+    }
+    // The gradient is the unwrapped coordinate's, worked out rather than
+    // taken by dFdx, which the branches above leave undefined; the wrapped
+    // one jumps at each repeat's edge and would pick the smallest mipmap
+    // along it.
+    vec2 size = vec2(textureSize(u_atlas, 0));
+    vec2 dx = vec2(u_turn.x, u_turn.y) * scale / cell * rect.zw / size;
+    vec2 dy = vec2(u_turn.y, -u_turn.x) * scale / cell * rect.zw / size;
+    // Clamped to the middle of the edge texels of the coarser of the two
+    // levels the gradient blends, so a repeat's edge takes nothing from the
+    // padding around it.
+    float lod = clamp(log2(max(rect.z, rect.w) * scale / repeat), 0.0, 2.0);
+    vec2 inset = min(vec2(0.5 * exp2(ceil(lod))), 0.5 * rect.zw);
+    vec2 uv = clamp(rect.xy + fract(w) * rect.zw, rect.xy + inset, rect.xy + rect.zw - inset);
+    return textureGrad(u_atlas, uv / size, dx, dy);
+}
 void main() {
     vec4 fill = texelFetch(u_palette, ivec2(v_class, 0), 0);
     vec4 pattern = texelFetch(u_palette, ivec2(v_class, 6), 0);
@@ -201,38 +249,20 @@ void main() {
     if (rect.z <= 0.0 || !(pattern.y > 0.0)) discard;
     // A look is drawn at the repeat, so is one, a texel a pixel.
     vec2 cell = drawn ? rect.zw : rect.zw * (pattern.y / max(rect.z, rect.w));
-    vec4 pair = u_phase[v_class / 2];
-    vec2 phase = v_class % 2 == 0 ? pair.xy : pair.zw;
+    vec4 phases = u_phases[v_class];
     // The fragment's pixels from the viewport's centre, Y up, turned onto
     // the map's axes, from the centre's place in its repeat: the pattern
     // depends on no tile's coordinates, so tiles meet without a seam.
     vec2 v = gl_FragCoord.xy - 0.5 * u_viewport;
-    vec2 q = phase + vec2(u_turn.x * v.x + u_turn.y * v.y, u_turn.x * v.y - u_turn.y * v.x);
-    // Upright, a look's texels land on whole pixels, as a marker's do: the
-    // pattern shows its exact coverage and moves a pixel at a time.
-    if (drawn && abs(u_turn.y) < 1e-4 && u_turn.x > 0.0) q = floor(q) + 0.5;
-    // In repeats, Y down as the image's rows run.
-    vec2 w = vec2(q.x, -q.y) / cell;
-    vec4 t;
-    if (drawn) {
-        // Not mipmapped, and kept to the middle of the look's edge texels.
-        vec2 uv = clamp(rect.xy + fract(w) * rect.zw, rect.xy + 0.5, rect.xy + rect.zw - 0.5);
-        t = textureLod(u_drawn, uv / vec2(textureSize(u_drawn, 0)), 0.0);
-    } else {
-        // The gradient is the unwrapped coordinate's, worked out rather
-        // than taken by dFdx, which the branches above leave undefined; the
-        // wrapped one jumps at each repeat's edge and would pick the
-        // smallest mipmap along it.
-        vec2 size = vec2(textureSize(u_atlas, 0));
-        vec2 dx = vec2(u_turn.x, u_turn.y) / cell * rect.zw / size;
-        vec2 dy = vec2(u_turn.y, -u_turn.x) / cell * rect.zw / size;
-        // Clamped to the middle of the edge texels of the coarser of the
-        // two levels the gradient blends, so a repeat's edge takes nothing
-        // from the padding around it.
-        float lod = clamp(log2(max(rect.z, rect.w) / pattern.y), 0.0, 2.0);
-        vec2 inset = min(vec2(0.5 * exp2(ceil(lod))), 0.5 * rect.zw);
-        vec2 uv = clamp(rect.xy + fract(w) * rect.zw, rect.xy + inset, rect.xy + rect.zw - inset);
-        t = textureGrad(u_atlas, uv / size, dx, dy);
+    vec4 t = vec4(0.0);
+    if (u_hold.y < 1.0) t = sample_repeat(phases.xy + vec2(u_turn.x * v.x + u_turn.y * v.y, u_turn.x * v.y - u_turn.y * v.x), 1.0, rect, drawn, cell, pattern.y);
+    if (u_hold.y > 0.0) {
+        // Held, the same repeat in the held scale's pixels, worked out as
+        // the unheld place is, so a hold at the camera's own scale draws
+        // exactly as none.
+        vec2 h = v * u_hold.x;
+        vec4 held = sample_repeat(phases.zw + vec2(u_turn.x * h.x + u_turn.y * h.y, u_turn.x * h.y - u_turn.y * h.x), u_hold.x, rect, drawn, cell, pattern.y);
+        t = u_hold.y < 1.0 ? mix(t, held, u_hold.y) : held;
     }
     // A mask takes the fill's colour; a colour symbol and a look their own.
     vec3 rgb = abs(kind - 1.0) < 0.5 ? fill.rgb : (t.a > 0.0 ? t.rgb / t.a : vec3(0.0));
@@ -261,6 +291,8 @@ uniform vec2 u_viewport;
 uniform highp sampler2D u_palette;
 uniform float u_min_half;
 uniform float u_unit_px;
+// A local unit in the held scale's pixels.
+uniform float u_held_unit_px;
 flat out vec2 v_a;
 flat out vec2 v_b;
 flat out float v_half;
@@ -271,6 +303,7 @@ flat out vec4 v_dash1;
 flat out float v_dash_count;
 flat out float v_period;
 flat out float v_start;
+flat out float v_held_start;
 out vec2 v_px;
 vec2 to_px(vec2 p) {
     vec4 c = u_matrix * vec4(p, 0.0, 1.0);
@@ -312,6 +345,7 @@ void main() {
     float sum = dot(v_dash0, vec4(1.0)) + dot(v_dash1, vec4(1.0));
     v_period = mod(phase_count.w, 2.0) > 0.5 ? 2.0 * sum : sum;
     v_start = v_period > 0.0 ? mod(mod(a_base * u_unit_px, v_period) + a_offset * u_unit_px + phase_count.z, v_period) : 0.0;
+    v_held_start = v_period > 0.0 ? mod(mod(a_base * u_held_unit_px, v_period) + a_offset * u_held_unit_px + phase_count.z, v_period) : 0.0;
     vec2 a = to_px(a_p0);
     vec2 b = to_px(a_p1);
     vec2 d = b - a;
@@ -342,6 +376,7 @@ flat in vec4 v_dash1;
 flat in float v_dash_count;
 flat in float v_period;
 flat in float v_start;
+flat in float v_held_start;
 in vec2 v_px;
 float distance_to_segment() {
     vec2 ab = v_b - v_a;
@@ -351,14 +386,15 @@ float distance_to_segment() {
     return length(ap - ab * t);
 }
 // How far the fragment lies from the nearest on length of the dash
-// pattern, laid along the segment's line from where the segment starts in
-// it: 0 along it inside a dash, so a dash is a capsule and its ends round.
-float distance_to_dash() {
+// pattern, laid along the segment's line from `start`, where the segment
+// starts in it, in pixels `scale` screen pixels long: 0 along it inside a
+// dash, so a dash is a capsule and its ends round.
+float distance_to_dash(float start, float scale) {
     vec2 ab = v_b - v_a;
     float len = length(ab);
     vec2 dir = len > 0.0 ? ab / len : vec2(1.0, 0.0);
     vec2 ap = v_px - v_a;
-    float u = mod(v_start + dot(ap, dir), v_period);
+    float u = mod(start + dot(ap, dir) * scale, v_period);
     float across = abs(dot(ap, vec2(-dir.y, dir.x)));
     float lengths[8] = float[8](v_dash0.x, v_dash0.y, v_dash0.z, v_dash0.w, v_dash1.x, v_dash1.y, v_dash1.z, v_dash1.w);
     int n = int(v_dash_count + 0.5);
@@ -376,7 +412,7 @@ float distance_to_dash() {
         }
         at += l;
     }
-    return length(vec2(gap, across));
+    return length(vec2(gap / scale, across));
 }
 #ifdef PICK
 uniform uint u_layer;
@@ -386,11 +422,17 @@ void main() {
     o_pick = uvec4(u_layer, v_id, 1u, 0u);
 }
 #else
+// The hold: held pixels a screen pixel, and its weight, 0 for none.
+uniform vec2 u_hold;
 out vec4 o_color;
 void main() {
     float d = distance_to_segment();
-    if (v_period > 0.0) d = max(d, distance_to_dash());
     float cover = clamp(v_half + 0.5 - d, 0.0, 1.0);
+    if (v_period > 0.0) {
+        float unheld = u_hold.y < 1.0 ? clamp(v_half + 0.5 - max(d, distance_to_dash(v_start, 1.0)), 0.0, 1.0) : 0.0;
+        float held = u_hold.y > 0.0 ? clamp(v_half + 0.5 - max(d, distance_to_dash(v_held_start, u_hold.x)), 0.0, 1.0) : 0.0;
+        cover = u_hold.y <= 0.0 ? unheld : u_hold.y < 1.0 ? mix(unheld, held, u_hold.y) : held;
+    }
     if (cover <= 0.0) discard;
     o_color = vec4(v_color.rgb, v_color.a * cover);
 }
@@ -749,6 +791,43 @@ pub struct Renderer {
     /// behind a cell, so making and updating a palette keep taking `&self`.
     looks: RefCell<Looks>,
     drawn: RefCell<GpuLooks>,
+    /// The uniform buffer of each class's places in its repeat
+    /// (`Phases` in `FILL_FS`), written for each draw with patterns.
+    phases: glow::Buffer,
+    hold: Option<Hold>,
+}
+
+/// Patterns and dashes drawn as at another scale, `units_per_px`, so
+/// through a zoom they grow and shrink with the map rather than slide over
+/// it ([`Renderer::set_hold`]). Set at the scale a zoom gesture starts at,
+/// the first frame is drawn exactly as unheld; `weight` blends the unheld
+/// drawing (0) into the held one (1), to fade the hold out when the
+/// gesture ends.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hold {
+    /// The map units a pixel spans at the scale held.
+    pub units_per_px: f64,
+    /// How much of the held drawing shows, from 0 to 1; outside that,
+    /// clamped to it.
+    pub weight: f32,
+}
+
+impl Hold {
+    /// `None` for a `units_per_px` that is not a positive number, or a
+    /// `weight` that is not finite.
+    pub fn new(units_per_px: f64, weight: f32) -> Option<Hold> {
+        (units_per_px > 0.0 && units_per_px.is_finite() && weight.is_finite()).then_some(Hold { units_per_px, weight })
+    }
+
+    /// The scale held and the weight, clamped, for a draw, or `None` to
+    /// draw unheld: no hold, a hold of weight 0 or one whose fields were
+    /// set out of range.
+    fn active(hold: Option<Hold>) -> Option<(f64, f32)> {
+        let h = hold?;
+        let weight = h.weight.clamp(0.0, 1.0);
+        (h.units_per_px > 0.0 && h.units_per_px.is_finite() && weight > 0.0).then_some((h.units_per_px, weight))
+    }
 }
 
 /// A [`Mesh`] uploaded to the GPU. Nazca keeps no CPU copy once it is here
@@ -1148,8 +1227,9 @@ impl Renderer {
         let state = format!("{header}#define STATE\n");
         let pick_state = format!("{header}#define PICK\n#define STATE\n");
         #[rustfmt::skip]
-        let fill_u = ["u_matrix", "u_post", "u_palette", "u_table", "u_atlas", "u_looks", "u_drawn", "u_viewport", "u_turn", "u_phase", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
-        let line_u = ["u_matrix", "u_post", "u_viewport", "u_palette", "u_min_half", "u_unit_px", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
+        let fill_u = ["u_matrix", "u_post", "u_palette", "u_table", "u_atlas", "u_looks", "u_drawn", "u_viewport", "u_turn", "u_hold", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
+        #[rustfmt::skip]
+        let line_u = ["u_matrix", "u_post", "u_viewport", "u_palette", "u_min_half", "u_unit_px", "u_held_unit_px", "u_hold", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
         #[rustfmt::skip]
         let marker_u = ["u_matrix", "u_post", "u_viewport", "u_palette", "u_table", "u_looks", "u_atlas", "u_drawn", "u_min_half", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
         let raster_u = ["u_matrix", "u_post", "u_band", "u_ramp", "u_kind", "u_domain", "u_opacity", "u_has_nodata", "u_nodata"];
@@ -1178,6 +1258,9 @@ impl Renderer {
             symbols: GpuSymbols::new(gl, &Symbols::new())?,
             looks: RefCell::new(Looks::default()),
             drawn: RefCell::new(GpuLooks::new(gl, &Looks::default())?),
+            // SAFETY: creates a buffer of its own, sized below.
+            phases: unsafe { gl.create_buffer()? },
+            hold: None,
         };
         let square: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
         // SAFETY: binds the square's own objects and copies from a local.
@@ -1188,6 +1271,9 @@ impl Renderer {
             gl.enable_vertex_attrib_array(0);
             gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
             gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::UNIFORM_BUFFER, Some(renderer.phases));
+            gl.buffer_data_size(glow::UNIFORM_BUFFER, (16 * CLASSES) as i32, glow::DYNAMIC_DRAW);
+            gl.bind_buffer(glow::UNIFORM_BUFFER, None);
         }
         Ok(renderer)
     }
@@ -1608,20 +1694,31 @@ impl Renderer {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(palette.texture));
 
+            // Held pixels a screen pixel, and the weight; 1 and 0 unheld.
+            let held = Hold::active(self.hold);
+            let hold = held.map_or([1.0, 0.0], |(units_per_px, weight)| [(camera.units_per_px / units_per_px) as f32, weight]);
             gl.use_program(Some(fill.program));
             gl.uniform_matrix_4_f32_slice(fill.u("u_matrix"), false, &matrix);
             gl.uniform_matrix_4_f32_slice(fill.u("u_post"), false, &post);
             state_uniforms(gl, fill);
             match mode {
                 Mode::Pick { layer, .. } => gl.uniform_1_u32(fill.u("u_layer"), layer),
-                // Picking ignores patterns: a fill picks wherever it covers.
-                Mode::Screen | Mode::State(_) if !palette.patterns.is_empty() => {
-                    gl.uniform_2_f32(fill.u("u_viewport"), camera.size_px[0] as f32, camera.size_px[1] as f32);
-                    let (s, c) = camera.bearing.sin_cos();
-                    gl.uniform_2_f32(fill.u("u_turn"), c as f32, s as f32);
-                    gl.uniform_4_f32_slice(fill.u("u_phase"), &self.pattern_phases(palette, camera));
+                Mode::Screen | Mode::State(_) => {
+                    // The block must have a buffer whether or not a class
+                    // reads it.
+                    gl.bind_buffer_base(glow::UNIFORM_BUFFER, PHASES_BINDING, Some(self.phases));
+                    // Picking ignores patterns: a fill picks wherever it
+                    // covers.
+                    if !palette.patterns.is_empty() {
+                        gl.uniform_2_f32(fill.u("u_viewport"), camera.size_px[0] as f32, camera.size_px[1] as f32);
+                        let (s, c) = camera.bearing.sin_cos();
+                        gl.uniform_2_f32(fill.u("u_turn"), c as f32, s as f32);
+                        gl.uniform_2_f32(fill.u("u_hold"), hold[0], hold[1]);
+                        let phases = self.pattern_phases(palette, camera, held.map(|(units_per_px, _)| units_per_px));
+                        gl.bind_buffer(glow::UNIFORM_BUFFER, Some(self.phases));
+                        gl.buffer_sub_data_u8_slice(glow::UNIFORM_BUFFER, 0, &f32_bytes(&phases));
+                    }
                 }
-                Mode::Screen | Mode::State(_) => {}
             }
             gl.bind_vertex_array(Some(mesh.fill_vao));
             gl.draw_elements(glow::TRIANGLES, mesh.fill_count, glow::UNSIGNED_INT, 0);
@@ -1640,6 +1737,9 @@ impl Renderer {
             };
             gl.uniform_1_f32(line.u("u_min_half"), min_half);
             gl.uniform_1_f32(line.u("u_unit_px"), (mesh.frame.half_span / camera.units_per_px) as f32);
+            let held_units_per_px = held.map_or(camera.units_per_px, |(units_per_px, _)| units_per_px);
+            gl.uniform_1_f32(line.u("u_held_unit_px"), (mesh.frame.half_span / held_units_per_px) as f32);
+            gl.uniform_2_f32(line.u("u_hold"), hold[0], hold[1]);
             if mesh.line_count > 0 {
                 gl.bind_vertex_array(Some(mesh.line_vao));
                 gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, mesh.line_count);
@@ -1666,23 +1766,32 @@ impl Renderer {
     }
 
     /// Where the camera's centre lies in each patterned class's repeat, as
-    /// `FILL_FS`'s `u_phase` takes it: two classes a `vec4`, 0 for a class
-    /// that draws no pattern.
-    fn pattern_phases(&self, palette: &GpuPalette, camera: &Camera) -> [f32; 2 * CLASSES] {
-        let mut phases = [0.0; 2 * CLASSES];
+    /// `FILL_FS`'s `Phases` block takes it ([`phases`]), held at
+    /// `held_units_per_px` if given.
+    fn pattern_phases(&self, palette: &GpuPalette, camera: &Camera, held_units_per_px: Option<f64>) -> [f32; 4 * CLASSES] {
         let looks = self.looks.borrow();
-        for &(class, pattern, look) in &palette.patterns {
+        let cells = palette.patterns.iter().filter_map(|&(class, pattern, look)| {
             // A vector pattern repeats its look's image, drawn at the repeat.
             let cell = match look {
                 Some(look) => looks.size(look).map(|size| size.map(f64::from)),
                 None => pattern.cell(self.symbols.sizes.get(pattern.symbol.0 as usize).copied().unwrap_or_default().map(f64::from)),
             };
-            if let Some(cell) = cell {
-                let [x, y] = pattern_phase(camera, cell);
-                phases[2 * class as usize..][..2].copy_from_slice(&[x as f32, y as f32]);
-            }
-        }
-        phases
+            cell.map(|cell| (class, cell))
+        });
+        phases(cells, camera, held_units_per_px)
+    }
+
+    /// Draws patterns and dashes as at the scale `hold` names, blended in by
+    /// its weight, until set again; `None`, as a renderer starts, draws
+    /// them unheld. A zoom gesture sets the scale it starts at for each
+    /// frame it lasts, then fades the weight to 0 or sets `None`: the
+    /// patterns and dashes zoom with the map, then settle to their sizes in
+    /// pixels. Unheld, a pattern keeps its size on screen, and a zoom slides
+    /// it over the map by the change in scale times its pixels from the
+    /// map's origin, as a dash by that times its pixels along its line.
+    /// Picking and the SVG writer take no hold.
+    pub fn set_hold(&mut self, hold: Option<Hold>) {
+        self.hold = hold;
     }
 
     /// Marks the unclaimed pixels `footprint` covers as this tile's
@@ -1742,6 +1851,7 @@ impl Renderer {
             self.drawn.into_inner().free(gl);
             gl.delete_vertex_array(self.square_vao);
             gl.delete_buffer(self.square_vbo);
+            gl.delete_buffer(self.phases);
         }
     }
 }
@@ -1907,6 +2017,9 @@ fn program(gl: &glow::Context, header: &str, vs: &str, fs: &str, uniforms: &[&'s
         for (name, unit) in SAMPLERS {
             gl.uniform_1_i32(uniforms.get(name), unit);
         }
+        if let Some(block) = gl.get_uniform_block_index(program, "Phases") {
+            gl.uniform_block_binding(program, block, PHASES_BINDING);
+        }
         gl.use_program(None);
         Ok(Program { program, uniforms })
     }
@@ -2012,6 +2125,22 @@ fn symbol_table_texels(symbols: &Symbols) -> (usize, Vec<u8>) {
         texels[at..at + 8].copy_from_slice(&[rect[0], rect[1], rect[2], rect[3], symbol.anchor[0], symbol.anchor[1], kind, 0.0]);
     }
     (rows, f32_bytes(&texels))
+}
+
+/// Each class's place in its repeat, as `FILL_FS`'s `Phases` block takes
+/// it, a `vec4` a class: the pixels east and north of the corner of the
+/// repeat that holds the camera's centre, unheld and then at
+/// `held_units_per_px` (0 without), for each class and repeat `cells`
+/// gives; 0 for a class that draws no pattern.
+fn phases(cells: impl Iterator<Item = (u8, [f64; 2])>, camera: &Camera, held_units_per_px: Option<f64>) -> [f32; 4 * CLASSES] {
+    let mut phases = [0.0; 4 * CLASSES];
+    let held = held_units_per_px.map(|units_per_px| Camera { units_per_px, ..*camera });
+    for (class, cell) in cells {
+        let [x, y] = pattern_phase(camera, cell);
+        let [hx, hy] = held.map_or([0.0; 2], |held| pattern_phase(&held, cell));
+        phases[4 * class as usize..][..4].copy_from_slice(&[x as f32, y as f32, hx as f32, hy as f32]);
+    }
+    phases
 }
 
 fn f32_bytes(v: &[f32]) -> Vec<u8> {
@@ -2209,5 +2338,110 @@ mod tests {
         let texels = state_texels(&[7; STATE_ROW + 1]);
         assert_eq!(texels.len(), 2 * STATE_ROW);
         assert_eq!((texels[STATE_ROW], texels[STATE_ROW + 1]), (7, 0));
+    }
+
+    // Two patterned classes, one a vector look's whole pixels, one a
+    // raster symbol's repeat, and a camera far from the origin at about
+    // zoom 10, turned.
+    const CELLS: [(u8, [f64; 2]); 2] = [(3, [24.0, 24.0]), (200, [30.0, 15.0])];
+
+    fn far_camera() -> Camera {
+        let mut camera = Camera::new([-7_912_345.6, 5_212_345.4], 152.87, [800, 600]);
+        camera.bearing = 0.4;
+        camera
+    }
+
+    /// `FILL_FS`'s place in the repeat, in its pixels, for the fragment at
+    /// window pixel `px` (Y down), from a class's `vec4` of the `Phases`
+    /// block: unheld, or held at `ratio` held pixels a screen pixel.
+    fn place(phases: &[f32], camera: &Camera, px: [f64; 2], held: Option<f64>) -> [f64; 2] {
+        let scale = held.unwrap_or(1.0);
+        let v = [(px[0] - camera.size_px[0] as f64 / 2.0) * scale, (camera.size_px[1] as f64 / 2.0 - px[1]) * scale];
+        let (s, c) = camera.bearing.sin_cos();
+        let phase = if held.is_some() { &phases[2..4] } else { &phases[..2] };
+        [phase[0] as f64 + c * v[0] + s * v[1], phase[1] as f64 + c * v[1] - s * v[0]]
+    }
+
+    #[test]
+    fn unheld_phases_are_as_before_the_hold() {
+        let camera = far_camera();
+        let phases = phases(CELLS.into_iter(), &camera, None);
+        for (class, cell) in CELLS {
+            let [x, y] = pattern_phase(&camera, cell);
+            assert_eq!(phases[4 * class as usize..][..4], [x as f32, y as f32, 0.0, 0.0]);
+        }
+        let drawn = CELLS.map(|(class, _)| 4 * class as usize);
+        assert!(phases.iter().enumerate().all(|(i, &v)| drawn.contains(&(i / 4 * 4)) || v == 0.0));
+        // No hold, a hold of weight 0 and one whose fields were set out of
+        // range all draw unheld.
+        assert_eq!(Hold::active(None), None);
+        assert_eq!(Hold::active(Hold::new(10.0, 0.0)), None);
+        assert_eq!(Hold::active(Hold::new(10.0, -2.0)), None);
+        let mut bad = Hold::new(10.0, 1.0).unwrap();
+        bad.units_per_px = f64::NAN;
+        assert_eq!(Hold::active(Some(bad)), None);
+        bad.units_per_px = 10.0;
+        bad.weight = f32::NAN;
+        assert_eq!(Hold::active(Some(bad)), None);
+        assert_eq!(Hold::active(Hold::new(10.0, 3.0)), Some((10.0, 1.0)));
+        for (units_per_px, weight) in [(0.0, 1.0), (-1.0, 1.0), (f64::INFINITY, 1.0), (1.0, f32::NAN), (1.0, f32::INFINITY)] {
+            assert_eq!(Hold::new(units_per_px, weight), None);
+        }
+    }
+
+    #[test]
+    fn a_hold_at_the_cameras_scale_draws_as_unheld() {
+        // The places held at the camera's own scale are the unheld ones bit
+        // for bit, at one held pixel a screen pixel, so the first frame of
+        // a gesture draws as the one before it.
+        let camera = far_camera();
+        let phases = phases(CELLS.into_iter(), &camera, Some(camera.units_per_px));
+        for (class, _) in CELLS {
+            let v = &phases[4 * class as usize..][..4];
+            assert_eq!([v[0].to_bits(), v[1].to_bits()], [v[2].to_bits(), v[3].to_bits()]);
+        }
+        assert_eq!((camera.units_per_px / camera.units_per_px) as f32, 1.0);
+    }
+
+    #[test]
+    fn a_held_pattern_follows_the_map_through_a_zoom() {
+        let start = far_camera();
+        let held_at = start.units_per_px;
+        // Map points over the first view, each in the repeat at the held
+        // scale, reduced in `f64` from the map's origin.
+        let points: Vec<[f64; 2]> = (0..5).flat_map(|i| (0..4).map(move |j| start.screen_to_map([40.0 + 180.0 * i as f64, 30.0 + 170.0 * j as f64]))).collect();
+        let wrap = |v: f64, cell: f64| {
+            let f = v.rem_euclid(cell);
+            f.min(cell - f)
+        };
+        // A wheel gesture: 1% steps in about a point off the centre, then
+        // out past the start, panning on the way.
+        let mut camera = start;
+        let unheld = |camera: &Camera, cell: [f64; 2], m: [f64; 2]| place(&phases([(0, cell)].into_iter(), camera, None)[..4], camera, camera.map_to_screen(m), None)[0];
+        let mut slid: f64 = 0.0;
+        for step in 0..120 {
+            if step == 60 {
+                camera.pan_px([37.0, -23.0]);
+            }
+            camera.zoom_about([230.0, 410.0], if step < 80 { 1.01 } else { 1.0 / 1.02 });
+            let ratio = camera.units_per_px / held_at;
+            let phases = phases(CELLS.into_iter(), &camera, Some(held_at));
+            for (class, cell) in CELLS {
+                let phases = &phases[4 * class as usize..][..4];
+                for &m in &points {
+                    let px = camera.map_to_screen(m);
+                    let q = place(phases, &camera, px, Some(ratio));
+                    for i in 0..2 {
+                        // Y north, as the phase's.
+                        let want = if i == 0 { m[0] } else { m[1] } / held_at;
+                        let off = wrap(q[i] - want, cell[i]);
+                        assert!(off < 2e-3, "step {step}: class {class}'s held place off by {off} px");
+                    }
+                    // Unheld, the same point's place in its repeat slides.
+                    slid = slid.max(wrap(unheld(&camera, cell, m) - unheld(&start, cell, m), cell[0]));
+                }
+            }
+        }
+        assert!(slid > 5.0, "unheld, the pattern slid at most {slid} px");
     }
 }

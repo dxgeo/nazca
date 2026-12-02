@@ -83,7 +83,9 @@ impl Marker {
 
 /// On and off lengths in pixels, repeated along a line from `phase` pixels
 /// into the pattern. An on length of 0 is a dot. An odd number of lengths
-/// repeats twice to make an even one, as in SVG.
+/// repeats twice to make an even one, as in SVG. Through a zoom, the GPU
+/// backend's hold (`gl::Renderer::set_hold`) draws them in the pixels of
+/// the scale held, so they grow and shrink with the map.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Dash {
@@ -122,7 +124,9 @@ impl Dash {
 /// marker is at its point size, so its repeat is its box rounded to whole
 /// pixels, and its alpha is multiplied by the fill's too. A symbol not in
 /// the renderer's symbols, or a `repeat` that is not a positive number,
-/// draws nothing, though the fill still picks.
+/// draws nothing, though the fill still picks. Through a zoom, the GPU
+/// backend's hold (`gl::Renderer::set_hold`) draws the repeat at `repeat`
+/// pixels of the scale held, so it grows and shrinks with the map.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pattern {

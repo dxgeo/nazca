@@ -39,7 +39,9 @@
 //! phase of a line far along it and the cost of matching borders, reports
 //! and exits. `--patterns` (`hatch`, `stipple` or `vector`) opens with that pattern
 //! over the counties, as P cycles them. `--check-patterns` checks pattern
-//! fills by reading the framebuffer, reports and exits. `--measure-markers`
+//! fills by reading the framebuffer, reports and exits. `--check-hold`
+//! checks the zoom hold on patterns and dashes by reading the framebuffer,
+//! reports and exits. `--measure-markers`
 //! times the 2,500-point grid drawn as dots and as markers, reports and
 //! exits. `--check-vectors out.png` draws the vector symbols at seven sizes,
 //! upright and turned, into a framebuffer of one sample a pixel, checks
@@ -146,6 +148,7 @@ struct Options {
     measure_markers: bool,
     patterns: Patterns,
     check_patterns: bool,
+    check_hold: bool,
     /// Where the vector check writes its image.
     check_vectors: Option<String>,
 }
@@ -217,6 +220,16 @@ impl App {
                 Ok(report) => println!("{report}"),
                 Err(e) => {
                     eprintln!("pattern check failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+            std::process::exit(0);
+        }
+        if self.options.check_hold {
+            match tiles::check_hold(&g.map, &g.gl, &mut g.renderer, camera.size_px) {
+                Ok(report) => println!("{report}"),
+                Err(e) => {
+                    eprintln!("hold check failed: {e}");
                     std::process::exit(1);
                 }
             }
@@ -499,7 +512,7 @@ impl ApplicationHandler for App {
 
 fn main() {
     let usage = || -> ! {
-        eprintln!("usage: spike [--screenshot out.png] [--bearing degrees] [--raster continuous|categorical] [--pick X,Y] [--select X,Y] [--hover X,Y] [--zoom F] [--filter] [--svg out.svg] [--check-state] [--own-gl] [--markers colour|mask|markup] [--check-markers] [--centre NAME] [--level Z] [--outlines dashed|dotted|translucent] [--check-dashes] [--patterns hatch|stipple|vector] [--check-patterns] [--measure-markers] [--markers vector] [--check-vectors out.png]");
+        eprintln!("usage: spike [--screenshot out.png] [--bearing degrees] [--raster continuous|categorical] [--pick X,Y] [--select X,Y] [--hover X,Y] [--zoom F] [--filter] [--svg out.svg] [--check-state] [--own-gl] [--markers colour|mask|markup] [--check-markers] [--centre NAME] [--level Z] [--outlines dashed|dotted|translucent] [--check-dashes] [--patterns hatch|stipple|vector] [--check-patterns] [--check-hold] [--measure-markers] [--markers vector] [--check-vectors out.png]");
         std::process::exit(2);
     };
     let mut options = Options {
@@ -522,6 +535,7 @@ fn main() {
         measure_markers: false,
         patterns: Patterns::None,
         check_patterns: false,
+        check_hold: false,
         check_vectors: None,
     };
     let mut args = std::env::args().skip(1);
@@ -553,6 +567,10 @@ fn main() {
         }
         if flag == "--check-patterns" {
             options.check_patterns = true;
+            continue;
+        }
+        if flag == "--check-hold" {
+            options.check_hold = true;
             continue;
         }
         if flag == "--measure-markers" {

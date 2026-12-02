@@ -6,7 +6,7 @@ WebAssembly. Geometry is prepared once into tiles, then either redrawn every
 frame by the GPU backend or written once at print resolution by the SVG
 backend.
 
-Current version: 0.4.0.
+Current version: 0.4.1.
 
 
 ## PHILOSOPHY
@@ -213,6 +213,14 @@ svg.symbols(&symbols);                  // or a layout's
     itself and carries the pattern across their edges; geometry clipped
     before it reaches nazca restarts its pattern at the clip, a polygon's
     outline included, so hand it whole geometry where dashes must run on.
+-   **Through a zoom.** A pattern keeps its size in pixels, so a zoom
+    slides it over the map, by the change in scale times its pixels from
+    the map's origin: deep in, a smooth zoom makes it strobe. Dashes do the
+    same along a long line. `Renderer::set_hold` holds both at the scale a
+    zoom gesture starts at, so they grow and shrink with the map until it
+    ends; its weight then fades them back to their sizes in pixels. The
+    first held frame draws as the unheld one, and with no hold nothing
+    changes. The SVG writer takes no hold, as a layout is a still frame.
 -   **From SVG.** With the `symbols` feature, `Symbol::from_svg` rasterizes
     any static SVG with `resvg`, but its text, which needs fonts. It adds
     about 1 MB to a WebAssembly build, under 400 KB gzipped. A browser
@@ -337,7 +345,8 @@ Markers, dash patterns and pattern fills come from one mipmapped atlas and
 the palette texture, so restyling them uploads no image and no geometry. A
 marker picks where its image is at least half opaque; dashes run on across
 tile edges without crawling as the map pans; a pattern is anchored to the
-map, seamless across tiles at every zoom.
+map, seamless across tiles at every zoom. A zoom hold draws both as at the
+scale a gesture started at, blended in by a weight in the same draw.
 
 **SVG backend.** Fills come from the polygon rings rather than the triangles,
 and lines are exactly the segments the GPU strokes. A layer's fills and lines

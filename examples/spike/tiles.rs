@@ -12,7 +12,7 @@
 //! embedder fetches asynchronously and draws whatever the plan says now.
 
 use crate::data::{self, Counties, Icons, MARKER_BASE, Markers, Outlines, Overlay, Patterns, QUARTERS};
-use nazca::gl::{Context, GpuColormap, GpuMesh, GpuPalette, GpuRaster, GpuState, Pick, Picker, Renderer};
+use nazca::gl::{Context, GpuColormap, GpuMesh, GpuPalette, GpuRaster, GpuState, Hold, Pick, Picker, Renderer};
 use nazca::grid::{Rect, TileFrame};
 use nazca::svg::SvgWriter;
 use nazca::{Camera, Dash, Detail, Mesh, MeshBuilder, Palette, Plan, Sink, Style, TileCache, TileGrid, TileId, TileKey, TileSelector};
@@ -1228,4 +1228,187 @@ pub fn check_patterns(map: &TiledMap, gl: &Context, renderer: &Renderer, size: [
     }
     report.push(format!("a vector hatch, {covered} pixels wholly covered, rewritten from orange to blue and faded to half, each pixel within 1"));
     Ok(format!("pattern check passed:\n  {}", report.join("\n  ")))
+}
+
+/// Checks the zoom hold ([`Renderer::set_hold`]) by reading the
+/// framebuffer: a hold at the camera's own scale, or of weight 0, draws
+/// exactly as none; zoomed in and out about a point off the centre, a held
+/// pattern's pixels each show the quarter of the repeat their map point
+/// lies in at the held scale, and a held dash's whether their point along
+/// the line lies in a dash there; half held, a pattern's pixels are the
+/// unheld and the held quarter's colours blended half and half.
+pub fn check_hold(map: &TiledMap, gl: &Context, renderer: &mut Renderer, size: [u32; 2]) -> Result<String, String> {
+    let icons = &map.icons;
+    let [w, h] = size.map(|v| v as usize);
+    let grid = TileGrid::web_mercator(512, 20).unwrap();
+    let centre = map.counties.centre(0);
+    let mut report = Vec::new();
+    // Zoomed in and out, each about its own point off the centre.
+    let zooms = [([0.3 * w as f64, 0.6 * h as f64], 1.37), ([0.7 * w as f64, 0.25 * h as f64], 1.0 / 1.6)];
+    let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
+    let hold = |units_per_px: f64, weight: f32| Hold::new(units_per_px, weight).ok_or("no hold");
+
+    for bearing in [0.0f64, 30.0] {
+        let mut camera = Camera::new([centre[0] + 0.37, centre[1] - 0.61], grid.resolution(14).unwrap() / 0.3f64.exp2(), size);
+        camera.bearing = bearing.to_radians();
+        let held_at = camera.units_per_px;
+        let zoomed = zooms.map(|(px, factor)| {
+            let mut c = camera;
+            c.zoom_about(px, factor);
+            c
+        });
+        // A square past every view, in one mesh around the widest.
+        let widest = zoomed[1];
+        let r = widest.visible_bounds();
+        let r = r.expand(0.25 * (r.max[0] - r.min[0]));
+        let mut b = MeshBuilder::for_view(&widest);
+        b.set_class(1);
+        b.begin_polygon();
+        b.begin_ring();
+        b.points(&[r.min, [r.max[0], r.min[1]], r.max, [r.min[0], r.max[1]], r.min]);
+        b.end_ring();
+        b.end_polygon();
+        let mesh = renderer.upload(gl, &b.finish())?;
+
+        for (kind, quarters) in [("pixel", icons.quarters), ("vector", icons.quarters_vector)] {
+            let label = format!("{bearing}°, {kind}");
+            let mut p = Palette::new();
+            p.set(1, data::pattern(quarters, 24.0, [1.0; 4]));
+            let palette = renderer.palette(gl, &p)?;
+            let frame = |renderer: &Renderer, camera: &Camera| {
+                renderer.begin_frame(gl, camera, [0.0, 0.0, 0.0, 1.0]);
+                renderer.begin_layer(gl);
+                renderer.draw(gl, &mesh, camera, &palette);
+                gl.read_pixels(size)
+            };
+            renderer.set_hold(None);
+            let unheld = frame(renderer, &camera);
+            for weight in [1.0, 0.0] {
+                renderer.set_hold(Some(hold(held_at, weight)?));
+                let n = differ(&unheld, &frame(renderer, &camera));
+                if n > 0 {
+                    return Err(format!("{label}: held at the camera's scale, weight {weight}, {n} pixels differ from unheld"));
+                }
+            }
+
+            // The quarter a map point lies in at `units_per_px`, if clear of
+            // the quarters' edges by `margin` of its pixels.
+            let cell = 24.0;
+            let quarter = |m: [f64; 2], units_per_px: f64, margin: f64| {
+                let fx = (m[0] / units_per_px / cell).rem_euclid(1.0);
+                let fy = (-m[1] / units_per_px / cell).rem_euclid(1.0);
+                let clear = |f: f64| [f, (f - 0.5).abs(), 1.0 - f].into_iter().all(|d| d * cell > margin);
+                (clear(fx) && clear(fy)).then(|| QUARTERS[(fx >= 0.5) as usize + 2 * (fy >= 0.5) as usize])
+            };
+            let mut checked = Vec::new();
+            for (camera, (_, factor)) in zoomed.iter().zip(zooms) {
+                let at = |col: usize, row: usize| camera.screen_to_map([col as f64 + 0.5, (h - row) as f64 - 0.5]);
+                // Held pixels a screen pixel; a screen pixel's footprint and
+                // a texel or so of filtering past it.
+                let ratio = camera.units_per_px / held_at;
+                let margin = 2.0 + 1.5 * ratio;
+                renderer.set_hold(Some(hold(held_at, 1.0)?));
+                let held = frame(renderer, camera);
+                renderer.set_hold(Some(hold(held_at, 0.5)?));
+                let half = frame(renderer, camera);
+                renderer.set_hold(None);
+                let unheld = frame(renderer, camera);
+                let (mut n, mut blended) = (0, 0);
+                for row in (0..h).step_by(3) {
+                    for col in (0..w).step_by(3) {
+                        let m = at(col, row);
+                        let Some(want) = quarter(m, held_at, margin) else { continue };
+                        let got = &held[(row * w + col) * 4..][..3];
+                        if got.iter().zip(want).any(|(g, w)| g.abs_diff(w) > 24) {
+                            return Err(format!("{label}: zoomed {factor:.2}x, held, pixel ({col}, {row}) shows {got:?}, wanted quarter {want:?}"));
+                        }
+                        n += 1;
+                        let Some(was) = quarter(m, camera.units_per_px, 1.2) else { continue };
+                        let got = &half[(row * w + col) * 4..][..3];
+                        if got.iter().zip(want.iter().zip(was)).any(|(&g, (&a, b))| (g as f64 - (a as f64 + b as f64) / 2.0).abs() > 24.0) {
+                            return Err(format!("{label}: zoomed {factor:.2}x, half held, pixel ({col}, {row}) shows {got:?}, wanted {want:?} and {was:?} blended"));
+                        }
+                        blended += 1;
+                    }
+                }
+                // Unheld, the pattern slid: few pixels show the held quarter.
+                let slid = (0..h).step_by(3).flat_map(|row| (0..w).step_by(3).map(move |col| (col, row))).filter(|&(col, row)| quarter(at(col, row), held_at, margin).is_some_and(|q| unheld[(row * w + col) * 4..][..3] != q[..])).count();
+                checked.push(format!("zoomed {factor:.2}x, {n} held pixels each the quarter the map says ({slid} unheld not), {blended} half held each the two blended"));
+            }
+            palette.free(gl);
+            report.push(format!("{label}: held at its own scale, or weight 0, every pixel as unheld; {}", checked.join("; ")));
+        }
+        mesh.free(gl);
+    }
+
+    // A dashed line along y = 0, 12 px on and 12 off from its start, held
+    // through a zoom in and out at the camera's scale, a unit a pixel.
+    let camera = Camera::new([0.0, 0.0], 1.0, size);
+    let half_span = 4.0 * w.max(h) as f64;
+    let start = -half_span * 0.9;
+    let mut b = MeshBuilder::new(TileFrame { center: [0.0, 0.0], half_span }, Detail { tile_px: 2.0 * half_span, grid_px: 0.25, guard_px: 0.0 });
+    b.set_class(1);
+    b.begin_line();
+    b.points(&[[start, 0.0], [-start, 0.0]]);
+    b.end_line();
+    let mesh = renderer.upload(gl, &b.finish())?;
+    let mut s = Style::default();
+    s.line = [0.0, 0.0, 1.0, 1.0];
+    s.line_width = 3.0;
+    s.dash = Dash::new(&[12.0], 0.0);
+    let mut p = Palette::new();
+    p.set(1, s);
+    let palette = renderer.palette(gl, &p)?;
+    let frame = |renderer: &Renderer, camera: &Camera| {
+        renderer.begin_frame(gl, camera, [0.0, 0.0, 0.0, 1.0]);
+        renderer.begin_layer(gl);
+        renderer.draw(gl, &mesh, camera, &palette);
+        gl.read_pixels(size)
+    };
+    renderer.set_hold(None);
+    let unheld = frame(renderer, &camera);
+    for weight in [1.0, 0.0] {
+        renderer.set_hold(Some(hold(1.0, weight)?));
+        let n = differ(&unheld, &frame(renderer, &camera));
+        if n > 0 {
+            return Err(format!("dashes: held at the camera's scale, weight {weight}, {n} pixels differ from unheld"));
+        }
+    }
+    let mut checked = Vec::new();
+    for (px, factor) in zooms {
+        let mut camera = camera;
+        camera.zoom_about(px, factor);
+        renderer.set_hold(Some(hold(1.0, 1.0)?));
+        let held = frame(renderer, &camera);
+        renderer.set_hold(None);
+        // The pixel row the line runs through the middle of, GL's rows
+        // bottom up.
+        let y = camera.map_to_screen([0.0, 0.0])[1];
+        let row = h - 1 - (y - 0.5).round() as usize;
+        let (mut on, mut off) = (0, 0);
+        for col in 0..w {
+            let x = camera.screen_to_map([col as f64 + 0.5, y])[0];
+            // Held pixels along the line from its start, and in the pattern.
+            let u = (x - start).rem_euclid(24.0);
+            // Clear of a dash's ends by its round cap and a pixel, each in
+            // held pixels, and the snapping.
+            let ratio = camera.units_per_px;
+            let margin = (1.5 + 1.0) * ratio + 0.5;
+            let near = |e: f64| (u - e).abs() < margin;
+            if near(0.0) || near(12.0) || near(24.0) {
+                continue;
+            }
+            let blue = held[(row * w + col) * 4 + 2];
+            let want = u < 12.0;
+            if want != (blue > 128) {
+                return Err(format!("dashes: zoomed {factor:.2}x, held, pixel ({col}, {row}) has blue {blue}, wanted {}", if want { "a dash" } else { "a gap" }));
+            }
+            if want { on += 1 } else { off += 1 }
+        }
+        checked.push(format!("zoomed {factor:.2}x, {on} pixels in dashes and {off} in gaps, each as the map says"));
+    }
+    palette.free(gl);
+    mesh.free(gl);
+    report.push(format!("dashes: held at the camera's scale, or weight 0, every pixel as unheld; {}", checked.join("; ")));
+    Ok(format!("hold check passed:\n  {}", report.join("\n  ")))
 }
