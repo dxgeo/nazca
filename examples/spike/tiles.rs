@@ -541,7 +541,6 @@ pub fn check_vectors(map: &TiledMap, gl: &Context, renderer: &mut Renderer, cloc
     renderer.set_symbols(gl, &icons.symbols)?;
     let reset = read(renderer, &gpu);
     gpu.free(gl);
-    mesh.free(gl);
     // Halfway to white, over a cell's worth of rounding.
     let (mut worst, mut marked) = (0, 0);
     for (o, f) in pixels.iter().zip(&faded) {
@@ -555,6 +554,67 @@ pub fn check_vectors(map: &TiledMap, gl: &Context, renderer: &mut Renderer, cloc
     if reset != pixels {
         return Err("the same symbols set again changed what the palette draws".into());
     }
+
+    // A zoom's sweep: every class a little larger each frame, from half
+    // the check's sizes to them, after a palette at twice them has grown
+    // the atlas, so a frame's new looks upload in place unless a tidy packs
+    // the atlas again. Each frame, the upright markers, drawn a texel a
+    // pixel, draw exactly as a renderer of its own draws them, whose one
+    // palette packs its atlas and uploads it whole. Turned ones are sampled,
+    // their last bit varying with where the atlas holds them, so they
+    // aren't compared.
+    let mut swept = renderer.palette(gl, &data::vector_palette_at(icons, 1.0, 2.0))?;
+    let upright = |i: usize| ((size[1] as usize - 1 - i / size[0] as usize) / CELL as usize).is_multiple_of(2);
+    let (mut sweep_ms, mut frames) = (0.0, 0);
+    for k in (0..=50).map(|i| 0.5 + i as f32 * 0.01) {
+        let palette = data::vector_palette_at(icons, 1.0, k);
+        let t = clock();
+        renderer.update_palette(gl, &mut swept, &palette);
+        gl.read_pixels([1, 1]);
+        sweep_ms += clock() - t;
+        let in_place = read(renderer, &swept);
+        let mut whole = Renderer::new(gl)?;
+        whole.set_symbols(gl, &icons.symbols)?;
+        let gpu = whole.palette(gl, &palette)?;
+        let fresh = read(&whole, &gpu);
+        gpu.free(gl);
+        whole.free(gl);
+        let differ = in_place.chunks(4).zip(fresh.chunks(4)).enumerate().filter(|(i, (a, b))| upright(*i) && a != b).count();
+        if differ > 0 {
+            return Err(format!("swept to {k} times the sizes, {differ} pixels of upright markers drew otherwise than a renderer of its own draws them"));
+        }
+        frames += 1;
+    }
+
+    // Past 64 pixels a marker is drawn from a look a step up, scaled to its
+    // own size: the upright star alone inks its size's share of what it
+    // inks at 64, drawn a texel a pixel, as the square of their ratio, to
+    // within 1%. Sampling spreads an edge but keeps its ink; unscaled, it
+    // would ink 6.7%, 7.6% and 4.3% more at these sizes.
+    let star = 1 + 2 * data::VECTOR_SIZES.len() + 5;
+    let ink = |renderer: &Renderer, palette: &mut GpuPalette, point_size: f32| {
+        let mut p = Palette::new();
+        let mut style = opaque.styles()[star];
+        style.point_size = point_size;
+        p.set(star as u8, style);
+        renderer.update_palette(gl, palette, &p);
+        // The star's blue is 0.1: the rest of white, the ink.
+        read(renderer, palette).chunks(4).map(|px| (255 - px[2]) as f64).sum::<f64>()
+    };
+    let at_64 = ink(renderer, &mut swept, 64.0);
+    let mut shares = Vec::new();
+    for point_size in [100.0, 200.0, 240.0] {
+        let share = ink(renderer, &mut swept, point_size) / at_64 / (point_size as f64 / 64.0).powi(2);
+        if (share - 1.0).abs() > 0.01 {
+            return Err(format!("a {point_size}-pixel star inks {share:.4} of its size's share of its ink at 64"));
+        }
+        shares.push(format!("{share:.4}"));
+    }
+    if !swept.undrawn().is_empty() {
+        return Err(format!("classes drew nothing: {:?}", swept.undrawn()));
+    }
+    swept.free(gl);
+    mesh.free(gl);
 
     let grid = renderer.upload(gl, &grid_mesh(Kind::Point, 0))?;
     let grid_camera = Camera::new([0.0, 0.0], 2.0 / size[0].min(size[1]) as f64, size);
@@ -594,6 +654,8 @@ pub fn check_vectors(map: &TiledMap, gl: &Context, renderer: &mut Renderer, cloc
         format!("faded to half, {marked} channels drawn within {worst} of halfway to white; set again, the same symbols drew the same"),
         format!("{} 24-pixel pins, ms a draw: as a mask {:.3}, as a vector {:.3}", GRID * GRID, ms[0], ms[1]),
         format!("the 42 classes, ms: first drawn {first:.3}, restyled as they were {again:.3}, faded {fade:.3}"),
+        format!("swept through {frames} sizes, half to whole, the upright markers drawn as a renderer of its own draws them; ms a restyle {:.3}", sweep_ms / frames as f64),
+        format!("a star of 100, 200 and 240 pixels, drawn from a look a step up, inks {} of its size's share", shares.join(", ")),
     ];
     // GL's rows run bottom-up.
     Ok((pixels.chunks((size[0] * 4) as usize).rev().flatten().copied().collect(), report.join("\n  ")))

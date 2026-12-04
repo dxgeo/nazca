@@ -68,10 +68,19 @@
 //!   repack doesn't change, so neither a repack nor [`Renderer::set_symbols`]
 //!   touches a palette, and a palette drawing a look already drawn draws
 //!   nothing again: fading a class, which leaves its look as it was, costs
-//!   no drawing. A pattern's look is its repeat, a texel a pixel, so it
-//!   needs no mipmaps. Upright, a look lands on whole pixels, a marker's
-//!   corner and a pattern's texels, so it shows its exact coverage and moves
-//!   a pixel at a time.
+//!   no drawing. A look is keyed by the whole-pixel box it is drawn into,
+//!   not the size asked, so sizes that round to one box, as a zoom curve's
+//!   do from frame to frame, draw one look. A marker up to 64 pixels is
+//!   drawn at its own box; a larger one at the next of 16 sizes an octave
+//!   above it, scaled down to its size by at most 4.4%, so a zoom draws a
+//!   look a step and the drawn atlas holds a few dozen large looks. A
+//!   pattern's look is its repeat, a texel a pixel, so it needs no mipmaps.
+//!   Upright, a look of its own box lands on whole pixels, a marker's corner
+//!   and a pattern's texels, so it shows its exact coverage and moves a
+//!   pixel at a time. Looks added where the atlas was blank upload alone,
+//!   with the table; a repack uploads the atlas whole. A class whose look
+//!   can't be drawn, too large or with no room left, draws nothing and is
+//!   named by [`GpuPalette::undrawn`].
 //! - *Symbols* are one atlas texture and a table of where each id lies in
 //!   it, held by the renderer and set by [`Renderer::set_symbols`]. A
 //!   palette names a symbol by id, so a repack touches no palette. The atlas
@@ -501,8 +510,11 @@ void main() {
     }
     vec2 p;
     if (rect.z > 0.0 && size > 0.0) {
-        // A look was drawn at its size, a pixel a pixel.
-        vec2 box = kind == 2 ? rect.zw : rect.zw * (size / max(rect.z, rect.w));
+        // A look up to LOOK_EXACT_PX, 64 pixels, was drawn at its size, a
+        // pixel a pixel; a larger one a step up, and is scaled to its size,
+        // as a colour symbol is.
+        bool exact = kind == 2 && max(rect.z, rect.w) <= 64.0;
+        vec2 box = exact ? rect.zw : rect.zw * (size / max(rect.z, rect.w));
         vec2 grow = 1.0 / box;
         // Fractions of the image, Y down, and their offset from the anchor
         // in pixels, Y up.
@@ -519,7 +531,7 @@ void main() {
         float sn = sin(turn);
         // Upright, a look lands on whole pixels, so it shows its exact
         // coverage rather than a resampling of it.
-        if (kind == 2 && abs(sn) < 1e-4 && cs > 0.0) {
+        if (exact && abs(sn) < 1e-4 && cs > 0.0) {
             vec2 top_left = c + vec2(-shape.x, shape.y) * box;
             c += floor(top_left + 0.5) - top_left;
         }
@@ -866,6 +878,7 @@ pub struct GpuPalette {
     texture: glow::Texture,
     patterns: Vec<(u8, Pattern, Option<usize>)>,
     looks: Vec<Arc<()>>,
+    undrawn: Vec<(u8, String)>,
 }
 
 /// [`Symbols`] on the GPU, held by the [`Renderer`]: the atlas as an RGBA8
@@ -882,19 +895,39 @@ struct GpuSymbols {
     bytes: usize,
 }
 
-/// A look's key: its vector symbol, and its size, a marker's point size or
-/// a pattern's repeat, its fill's colour but not its alpha, which fades the
-/// drawn image, and its line's colour, as bits. A marker and a pattern alike
-/// in these draw one look.
-type LookKey = (SymbolId, [u32; 8]);
+/// A look's key: its vector symbol, the whole-pixel box it is drawn into
+/// ([`look_box`]), and, as bits, its fill's colour but not its alpha, which
+/// fades the drawn image, and its line's colour. The image depends on these
+/// alone, so sizes that round to one box draw one look, and a marker and a
+/// pattern alike in these draw one look too.
+type LookKey = (SymbolId, [u32; 2], [u32; 7]);
 
-/// A look drawn: its key, whether a palette holds it, and its image in the
-/// drawn atlas, `None` where it can't be drawn.
+/// The longest side in pixels up to which a marker's look is drawn at its
+/// own box. A larger marker is drawn at the next of [`LOOK_STEPS`] sizes an
+/// octave up from it and scaled down to its size by `MARKER_VS`, which
+/// holds this value too; a zoom then draws a look a step rather than a
+/// pixel, and the drawn atlas holds a few dozen large looks, not one for
+/// every size.
+const LOOK_EXACT_PX: f64 = 64.0;
+
+/// The sizes an octave a large marker's look is drawn at: steps of 4.4%, so
+/// it is scaled down by at most that.
+const LOOK_STEPS: f64 = 16.0;
+
+/// Each class's looks as `palette_texels` takes them, a hold on each, and
+/// the classes whose looks draw nothing, with why ([`Renderer::looks`]).
+type ClassLooks = (Vec<[f32; 4]>, Vec<Arc<()>>, Vec<(u8, String)>);
+
+/// A look drawn: its key, the size it was first asked at and whether a
+/// marker asked, to draw it again from a changed symbol, whether a palette
+/// holds it, and its image in the drawn atlas, or why it has none.
 #[derive(Debug)]
 struct Look {
     key: LookKey,
+    size: f32,
+    marker: bool,
     held: Weak<()>,
-    image: Option<SymbolId>,
+    image: Result<SymbolId, String>,
 }
 
 /// Every palette's looks, by look id, and the atlas of their images, on the
@@ -909,8 +942,30 @@ struct Looks {
     looks: Vec<Option<Look>>,
     keys: HashMap<LookKey, usize>,
     atlas: Symbols,
-    /// Whether the atlas or the looks changed since the GPU's copy.
-    changed: bool,
+    /// What changed since the GPU's copy.
+    changed: Changed,
+}
+
+/// What changed in [`Looks`] since the GPU's copy.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+enum Changed {
+    #[default]
+    Nothing,
+    /// Only these looks were added, each image where the atlas was blank,
+    /// so they are uploaded in place with the table.
+    Added(Vec<usize>),
+    /// The atlas was made or packed again: uploaded whole.
+    All,
+}
+
+impl Changed {
+    fn add(&mut self, id: usize) {
+        match self {
+            Changed::Nothing => *self = Changed::Added(vec![id]),
+            Changed::Added(ids) => ids.push(id),
+            Changed::All => {}
+        }
+    }
 }
 
 /// [`Looks`] on the GPU: the drawn atlas, RGBA8 and premultiplied, drawn
@@ -919,6 +974,8 @@ struct Looks {
 struct GpuLooks {
     atlas: glow::Texture,
     table: glow::Texture,
+    side: u32,
+    rows: usize,
     bytes: usize,
 }
 
@@ -985,6 +1042,14 @@ impl GpuRaster {
 }
 
 impl GpuPalette {
+    /// The classes whose vector marker or pattern draws nothing, each with
+    /// why: a size too large for the atlas, a part past its vertex limit at
+    /// that size, or no room left in the atlas for its look. As of the last
+    /// [`Renderer::palette`] or [`Renderer::update_palette`] that wrote it.
+    pub fn undrawn(&self) -> &[(u8, String)] {
+        &self.undrawn
+    }
+
     pub fn free(self, gl: &Context) {
         let gl = &gl.raw;
         // SAFETY: deletes the palette's own texture.
@@ -1034,8 +1099,9 @@ impl GpuSymbols {
 
 impl Looks {
     /// The look of `key`'s symbol in `vectors`, drawn if it isn't yet, and
-    /// a hold on it: its id, as a palette's row 7 names it.
-    fn get(&mut self, vectors: &BTreeMap<SymbolId, Symbol>, key: LookKey) -> (usize, Arc<()>) {
+    /// a hold on it: its id, as a palette's row 7 names it. A look not drawn
+    /// yet was asked at `size`, by a marker if `marker`.
+    fn get(&mut self, vectors: &BTreeMap<SymbolId, Symbol>, key: LookKey, size: f32, marker: bool) -> (usize, Arc<()>) {
         if let Some(&id) = self.keys.get(&key) {
             let look = self.looks[id].as_mut().expect("a key names a look");
             let held = look.held.upgrade().unwrap_or_else(|| {
@@ -1045,9 +1111,10 @@ impl Looks {
             });
             return (id, held);
         }
-        let image = self.add(draw_look(vectors, key));
+        let packs = self.atlas.packs();
+        let image = draw_look(vectors, key).and_then(|image| self.add(image));
         let held = Arc::new(());
-        let look = Look { key, held: Arc::downgrade(&held), image };
+        let look = Look { key, size, marker, held: Arc::downgrade(&held), image };
         let id = match self.looks.iter().position(Option::is_none) {
             Some(id) => {
                 self.looks[id] = Some(look);
@@ -1059,19 +1126,55 @@ impl Looks {
             }
         };
         self.keys.insert(key, id);
-        self.changed = true;
+        if self.atlas.packs() == packs {
+            self.changed.add(id);
+        } else {
+            self.changed = Changed::All;
+        }
         (id, held)
     }
 
-    /// Adds an image to the atlas; one that can't fit, even once the looks
-    /// no palette holds are dropped, draws nothing.
-    fn add(&mut self, image: Option<Symbol>) -> Option<SymbolId> {
-        let image = image?;
-        if let Ok(id) = self.atlas.add(image.clone()) {
-            return Some(id);
+    /// Each class's looks of `palette`, as [`Renderer::looks`] gives them,
+    /// from the vector symbols `vectors`.
+    fn palette(&mut self, vectors: &BTreeMap<SymbolId, Symbol>, palette: &Palette) -> ClassLooks {
+        self.tidy();
+        let mut rows = vec![[0.0; 4]; CLASSES];
+        let mut held = Vec::new();
+        let mut undrawn = Vec::new();
+        for (class, s) in palette.styles().iter().enumerate() {
+            let marker = s.marker.filter(|_| s.point_size > 0.0).map(|m| (m.symbol, s.point_size));
+            let pattern = s.pattern.filter(|p| p.repeat > 0.0 && p.repeat.is_finite()).map(|p| (p.symbol, p.repeat));
+            for (slot, drawn) in [marker, pattern].into_iter().enumerate() {
+                let Some((symbol, size)) = drawn else { continue };
+                let Some(vector) = vectors.get(&symbol) else { continue };
+                let what = ["marker", "pattern"][slot];
+                // A size with no box has no look: its row stays 0.
+                let boxed = match look_box(vector, size, slot == 0) {
+                    Ok(boxed) => boxed,
+                    Err(e) => {
+                        undrawn.push((class as u8, format!("{what}: {e}")));
+                        continue;
+                    }
+                };
+                let (id, hold) = self.get(vectors, look_key(symbol, boxed, s), size, slot == 0);
+                if let Some(e) = self.error(id) {
+                    undrawn.push((class as u8, format!("{what}: {e}")));
+                }
+                rows[class][slot] = id as f32 + 1.0;
+                held.push(hold);
+            }
         }
-        self.remake(|_, image| Some(image.clone()));
-        self.atlas.add(image).ok()
+        (rows, held, undrawn)
+    }
+
+    /// Adds an image to the atlas, or the reason it can't fit, even once
+    /// the looks no palette holds are dropped.
+    fn add(&mut self, image: Symbol) -> Result<SymbolId, String> {
+        if let Ok(id) = self.atlas.add(image.clone()) {
+            return Ok(id);
+        }
+        self.remake(HashMap::new());
+        self.atlas.add(image)
     }
 
     /// Drops the looks no palette holds and makes the atlas again from the
@@ -1079,64 +1182,81 @@ impl Looks {
     fn tidy(&mut self) {
         let unheld = self.looks.iter().flatten().filter(|l| l.held.strong_count() == 0).count();
         if 2 * unheld > self.looks.iter().flatten().count() {
-            self.remake(|_, image| Some(image.clone()));
+            self.remake(HashMap::new());
         }
     }
 
     /// Drops the looks no palette holds, and makes the atlas again with each
-    /// held look's image as `image` gives it from its key and its last
-    /// image, under the same look ids.
-    fn remake(&mut self, mut image: impl FnMut(LookKey, &Symbol) -> Option<Symbol>) {
+    /// held look's image, `fresh`'s for its id if it has one and its last
+    /// otherwise, under the same look ids.
+    fn remake(&mut self, mut fresh: HashMap<usize, Result<Symbol, String>>) {
         let old = std::mem::take(&mut self.atlas);
-        for slot in &mut self.looks {
+        for (id, slot) in self.looks.iter_mut().enumerate() {
             let Some(look) = slot else { continue };
             if look.held.strong_count() == 0 {
-                self.keys.remove(&look.key);
+                if self.keys.get(&look.key) == Some(&id) {
+                    self.keys.remove(&look.key);
+                }
                 *slot = None;
                 continue;
             }
-            let last = look.image.and_then(|id| old.get(id));
-            look.image = last.and_then(|last| image(look.key, last)).and_then(|i| self.atlas.add(i).ok());
+            let image = match fresh.remove(&id) {
+                Some(image) => image,
+                None => look.image.clone().map(|last| old.get(last).expect("a look's image is in the atlas").clone()),
+            };
+            look.image = image.and_then(|image| self.atlas.add(image));
         }
         while self.looks.last().is_some_and(Option::is_none) {
             self.looks.pop();
         }
-        self.changed = true;
+        self.changed = Changed::All;
     }
 
     /// Draws again the looks whose symbol `new` holds otherwise than `old`
     /// did, or not at all, the rest kept, after [`Renderer::set_symbols`].
+    /// Each is drawn at the box its symbol now gives the size it was first
+    /// asked at, and keyed by it, unless another look holds that key.
     fn resymbol(&mut self, old: &BTreeMap<SymbolId, Symbol>, new: &BTreeMap<SymbolId, Symbol>) {
         if self.looks.iter().flatten().all(|l| old.get(&l.key.0) == new.get(&l.key.0)) {
             return;
         }
-        let looks: Vec<LookKey> = self.looks.iter().flatten().map(|l| l.key).collect();
-        let mut fresh: HashMap<LookKey, Option<Symbol>> = HashMap::new();
-        for key in looks {
-            if old.get(&key.0) != new.get(&key.0) {
-                fresh.insert(key, draw_look(new, key));
+        let mut fresh = HashMap::new();
+        for (id, slot) in self.looks.iter_mut().enumerate() {
+            let Some(look) = slot else { continue };
+            let symbol = look.key.0;
+            if old.get(&symbol) == new.get(&symbol) {
+                continue;
             }
-        }
-        // A look whose symbol went, or can't be drawn, keeps its id and
-        // draws nothing.
-        self.remake(|key, last| match fresh.remove(&key) {
-            Some(image) => image,
-            None => Some(last.clone()),
-        });
-        // A look that had no image, but whose symbol can be drawn now.
-        for slot in self.looks.iter_mut().flatten() {
-            if slot.image.is_none()
-                && let Some(Some(image)) = fresh.remove(&slot.key)
-            {
-                slot.image = self.atlas.add(image).ok();
+            // A look whose symbol went, or can't be drawn, keeps its id and
+            // its key, and draws nothing.
+            let boxed = new.get(&symbol).ok_or_else(|| gone(symbol)).and_then(|s| look_box(s, look.size, look.marker));
+            if let Ok(boxed) = boxed {
+                let key = (symbol, boxed, look.key.2);
+                if self.keys.get(&look.key) == Some(&id) {
+                    self.keys.remove(&look.key);
+                }
+                self.keys.entry(key).or_insert(id);
+                look.key = key;
             }
+            fresh.insert(id, boxed.and_then(|_| draw_look(new, look.key)));
         }
+        self.remake(fresh);
+    }
+
+    /// Where look `id`'s image lies in the atlas; `None` for none.
+    fn rect(&self, id: usize) -> Option<crate::symbol::Rect> {
+        let image = self.looks.get(id)?.as_ref()?.image.as_ref().ok()?;
+        self.atlas.rect(*image)
     }
 
     /// The width and height of look `id`'s image; `None` for none.
     fn size(&self, id: usize) -> Option<[u32; 2]> {
-        let image = self.looks.get(id)?.as_ref()?.image?;
-        self.atlas.rect(image).map(|r| [r.width, r.height])
+        self.rect(id).map(|r| [r.width, r.height])
+    }
+
+    /// Why look `id` has no image; `None` where it has one.
+    fn error(&self, id: usize) -> Option<&str> {
+        self.looks.get(id)?.as_ref()?.image.as_ref().err().map(String::as_str)
     }
 
     /// The table's rows and texels: look `n` at column `n % 256` of row `n /
@@ -1145,8 +1265,8 @@ impl Looks {
     fn table_texels(&self) -> (usize, Vec<u8>) {
         let rows = self.looks.len().div_ceil(SYMBOL_ROW).max(1);
         let mut texels = vec![0.0f32; rows * SYMBOL_ROW * 4];
-        for (id, look) in self.looks.iter().enumerate() {
-            if let Some(r) = look.as_ref().and_then(|l| l.image).and_then(|i| self.atlas.rect(i)) {
+        for id in 0..self.looks.len() {
+            if let Some(r) = self.rect(id) {
                 texels[id * 4..id * 4 + 4].copy_from_slice(&[r.x, r.y, r.width, r.height].map(|v| v as f32));
             }
         }
@@ -1154,18 +1274,40 @@ impl Looks {
     }
 }
 
-/// The look of `symbol` at `size` drawn by a class styled `s`.
-fn look_key(symbol: SymbolId, size: f32, s: &Style) -> LookKey {
-    let ([r, g, b, _], [lr, lg, lb, la]) = (s.fill, s.line);
-    (symbol, [size, r, g, b, lr, lg, lb, la].map(f32::to_bits))
+/// The box a look of the vector `symbol` at `size` is drawn into: its own
+/// box at that size ([`Symbol::drawn_size`]), or, for a marker whose box is
+/// longer than [`LOOK_EXACT_PX`], the box of the next of [`LOOK_STEPS`]
+/// sizes an octave up from it, which the marker is scaled down from. A
+/// pattern repeats its look's image a texel a pixel, so it is always drawn
+/// at its own box. An error for a size that can't be drawn, or a box larger
+/// than the atlas.
+fn look_box(symbol: &Symbol, size: f32, marker: bool) -> Result<[u32; 2], String> {
+    let own = symbol.drawn_size(size, 1.0)?;
+    if !marker || own[0].max(own[1]) as f64 <= LOOK_EXACT_PX {
+        return Ok(own);
+    }
+    let steps = (LOOK_STEPS * (size as f64 / LOOK_EXACT_PX).log2()).ceil();
+    // Its own box where the step up is past the atlas.
+    Ok(symbol.drawn_size((LOOK_EXACT_PX * (steps / LOOK_STEPS).exp2()) as f32, 1.0).unwrap_or(own))
 }
 
-/// A look drawn by [`Symbol::rasterize`], a pixel a drawn pixel, its fill
-/// opaque; `None` for a symbol `vectors` doesn't hold, or that can't be
-/// drawn at its size.
-fn draw_look(vectors: &BTreeMap<SymbolId, Symbol>, (symbol, bits): LookKey) -> Option<Symbol> {
-    let [size, r, g, b, lr, lg, lb, la] = bits.map(f32::from_bits);
-    vectors.get(&symbol)?.rasterize(size, 1.0, [r, g, b, 1.0], [lr, lg, lb, la]).ok()
+/// The look of `symbol` into `boxed` drawn by a class styled `s`.
+fn look_key(symbol: SymbolId, boxed: [u32; 2], s: &Style) -> LookKey {
+    let ([r, g, b, _], [lr, lg, lb, la]) = (s.fill, s.line);
+    (symbol, boxed, [r, g, b, lr, lg, lb, la].map(f32::to_bits))
+}
+
+/// A look drawn by [`Symbol::rasterize_box`] into its key's box, a pixel a
+/// drawn pixel, its fill opaque; an error for a symbol `vectors` doesn't
+/// hold, or that can't be drawn into that box.
+fn draw_look(vectors: &BTreeMap<SymbolId, Symbol>, (symbol, boxed, bits): LookKey) -> Result<Symbol, String> {
+    let [r, g, b, lr, lg, lb, la] = bits.map(f32::from_bits);
+    vectors.get(&symbol).ok_or_else(|| gone(symbol))?.rasterize_box(boxed, 1.0, [r, g, b, 1.0], [lr, lg, lb, la])
+}
+
+/// Why a look of `symbol`, no longer set, draws nothing.
+fn gone(symbol: SymbolId) -> String {
+    format!("symbol {} is not in the symbols last set", symbol.0)
 }
 
 impl GpuLooks {
@@ -1184,8 +1326,39 @@ impl GpuLooks {
                     return Err(e);
                 }
             };
-            Ok(GpuLooks { atlas, table, bytes: 4 * (side * side) as usize + SYMBOL_ROW * rows * 16 })
+            Ok(GpuLooks { atlas, table, side: side as u32, rows, bytes: 4 * (side * side) as usize + SYMBOL_ROW * rows * 16 })
         }
+    }
+
+    /// Uploads in place the images of looks `ids`, which `looks` placed
+    /// where its atlas was blank since this copy was made, on an atlas of
+    /// the same side, and the table, made again if it grew.
+    fn add(&mut self, gl: &glow::Context, looks: &Looks, ids: &[usize]) -> Result<(), String> {
+        let side = self.side as usize;
+        let atlas = looks.atlas.atlas();
+        let (rows, table) = looks.table_texels();
+        // SAFETY: rewrites rectangles of the looks' own atlas, each inside
+        // it, from locals of their pixels, then the whole of the table at
+        // the size it was made with, or a table of its own.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.atlas));
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            for r in ids.iter().filter_map(|&id| looks.rect(id)) {
+                let (x, w) = (r.x as usize, r.width as usize);
+                let pixels: Vec<u8> = (r.y as usize..(r.y + r.height) as usize).flat_map(|y| &atlas[4 * (y * side + x)..4 * (y * side + x + w)]).copied().collect();
+                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, r.x as i32, r.y as i32, r.width as i32, r.height as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&pixels)));
+            }
+            if rows == self.rows {
+                gl.bind_texture(glow::TEXTURE_2D, Some(self.table));
+                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, SYMBOL_ROW as i32, rows as i32, glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(Some(&table)));
+            } else {
+                let new = texture(gl, glow::RGBA32F, SYMBOL_ROW as i32, rows as i32, glow::RGBA, glow::FLOAT, &table, false)?;
+                gl.delete_texture(std::mem::replace(&mut self.table, new));
+                self.rows = rows;
+                self.bytes = 4 * side * side + SYMBOL_ROW * rows * 16;
+            }
+        }
+        Ok(())
     }
 
     fn free(self, gl: &glow::Context) {
@@ -1427,23 +1600,27 @@ impl Renderer {
     }
 
     /// Uploads `palette`, drawing any of its classes' looks not drawn yet.
+    /// The classes whose looks can't be drawn at all are
+    /// [`GpuPalette::undrawn`].
     pub fn palette(&self, gl: &Context, palette: &Palette) -> Result<GpuPalette, String> {
         let gl = &gl.raw;
-        let (rows, looks) = self.looks(palette);
+        let (rows, looks, undrawn) = self.looks(palette);
         self.upload_looks(gl)?;
         // SAFETY: a texture of its own, filled from a local of 256 x 8 texels.
         let texture = unsafe { texture(gl, glow::RGBA32F, CLASSES as i32, PALETTE_ROWS, glow::RGBA, glow::FLOAT, &palette_texels(palette, &rows), false)? };
-        Ok(GpuPalette { texture, patterns: patterns(palette, &rows), looks })
+        Ok(GpuPalette { texture, patterns: patterns(palette, &rows), looks, undrawn })
     }
 
     /// Restyles: rewrites `gpu` from `palette`, drawing any of its classes'
     /// looks not drawn yet. No tile is touched. Should the looks' textures
     /// fail to upload, the classes with new looks draw no marker until a
-    /// later restyle uploads them.
+    /// later restyle uploads them. The classes whose looks can't be drawn
+    /// at all are [`GpuPalette::undrawn`].
     pub fn update_palette(&self, gl: &Context, gpu: &mut GpuPalette, palette: &Palette) {
         let gl = &gl.raw;
-        let (rows, looks) = self.looks(palette);
+        let (rows, looks, undrawn) = self.looks(palette);
         gpu.patterns = patterns(palette, &rows);
+        gpu.undrawn = undrawn;
         // Held before the last palette's holds go, so a look both draw is
         // kept.
         gpu.looks = looks;
@@ -1478,35 +1655,27 @@ impl Renderer {
 
     /// Each class's looks as `palette_texels` takes them, its marker's and
     /// its pattern's, each id + 1 or 0 for none, drawing those not drawn
-    /// yet, and a hold on each. First drops the looks no palette holds, if
-    /// they are most of them.
-    fn looks(&self, palette: &Palette) -> (Vec<[f32; 4]>, Vec<Arc<()>>) {
-        let mut looks = self.looks.borrow_mut();
-        looks.tidy();
-        let mut rows = vec![[0.0; 4]; CLASSES];
-        let mut held = Vec::new();
-        for (class, s) in palette.styles().iter().enumerate() {
-            let marker = s.marker.filter(|_| s.point_size > 0.0).map(|m| (m.symbol, s.point_size));
-            let pattern = s.pattern.filter(|p| p.repeat > 0.0 && p.repeat.is_finite()).map(|p| (p.symbol, p.repeat));
-            for (slot, drawn) in [marker, pattern].into_iter().enumerate() {
-                let Some((symbol, size)) = drawn.filter(|(symbol, _)| self.symbols.vectors.contains_key(symbol)) else { continue };
-                let (id, hold) = looks.get(&self.symbols.vectors, look_key(symbol, size, s));
-                rows[class][slot] = id as f32 + 1.0;
-                held.push(hold);
-            }
-        }
-        (rows, held)
+    /// yet, a hold on each, and the classes whose looks draw nothing, with
+    /// why. First drops the looks no palette holds, if they are most of
+    /// them.
+    fn looks(&self, palette: &Palette) -> ClassLooks {
+        self.looks.borrow_mut().palette(&self.symbols.vectors, palette)
     }
 
-    /// Uploads the looks' atlas and table if they changed since.
+    /// Uploads what changed in the looks since: only the images added and
+    /// the table, where nothing moved, or else the whole atlas.
     fn upload_looks(&self, gl: &glow::Context) -> Result<(), String> {
         let mut looks = self.looks.borrow_mut();
-        if looks.changed {
-            let new = GpuLooks::new(gl, &looks)?;
-            std::mem::replace(&mut *self.drawn.borrow_mut(), new).free(gl);
-            looks.changed = false;
+        let mut drawn = self.drawn.borrow_mut();
+        let done = match std::mem::take(&mut looks.changed) {
+            Changed::Nothing => Ok(()),
+            Changed::Added(ids) if drawn.side == looks.atlas.atlas_side() => drawn.add(gl, &looks, &ids),
+            _ => GpuLooks::new(gl, &looks).map(|new| std::mem::replace(&mut *drawn, new).free(gl)),
+        };
+        if done.is_err() {
+            looks.changed = Changed::All;
         }
-        Ok(())
+        done
     }
 
     /// Uploads feature flags: `flags[i]` belongs to feature id `first + i`,
@@ -2251,53 +2420,159 @@ mod tests {
         BTreeMap::from([(SymbolId(0), vector("M0 0 H10 V10 H0 Z", [10.0, 10.0])), (SymbolId(1), vector("M0 10 L5 0 L10 10 Z", [10.0, 10.0]))])
     }
 
-    fn key(symbol: u16, size: f32) -> LookKey {
-        look_key(SymbolId(symbol), size, &Style { fill: [1.0, 0.0, 0.0, 1.0], ..Style::default() })
+    /// The look of `symbol` into a square box of `side`, in a red fill.
+    fn key(symbol: u16, side: u32) -> LookKey {
+        look_key(SymbolId(symbol), [side, side], &Style { fill: [1.0, 0.0, 0.0, 1.0], ..Style::default() })
+    }
+
+    /// The look of `key`, a marker's of its box's side.
+    fn get(looks: &mut Looks, vectors: &BTreeMap<SymbolId, Symbol>, key: LookKey) -> (usize, Arc<()>) {
+        looks.get(vectors, key, key.1[0] as f32, true)
     }
 
     /// Where look `id`'s image lies, and the image.
     fn image(looks: &Looks, id: usize) -> Option<(crate::symbol::Rect, Vec<u8>)> {
-        let image = looks.looks[id].as_ref()?.image?;
+        let image = *looks.looks[id].as_ref()?.image.as_ref().ok()?;
         Some((looks.atlas.rect(image)?, looks.atlas.get(image)?.pixels().to_vec()))
     }
 
     #[test]
     fn a_look_is_drawn_once_and_kept_while_held() {
         let (vectors, mut looks) = (vectors(), Looks::default());
-        let (a, hold_a) = looks.get(&vectors, key(0, 12.0));
-        let (b, _hold_b) = looks.get(&vectors, key(1, 12.0));
+        let (a, hold_a) = get(&mut looks, &vectors, key(0, 12));
+        let (b, _hold_b) = get(&mut looks, &vectors, key(1, 12));
         assert_eq!((a, b, looks.atlas.len()), (0, 1, 2));
         assert_eq!(image(&looks, a).unwrap().0.width, 12);
         // Asked again, held or not, it is the same look, not drawn again.
-        looks.changed = false;
-        let (again, _) = looks.get(&vectors, key(0, 12.0));
+        looks.changed = Changed::Nothing;
+        let (again, _) = get(&mut looks, &vectors, key(0, 12));
         drop(hold_a);
-        let (revived, _hold) = looks.get(&vectors, key(0, 12.0));
-        assert_eq!((again, revived, looks.atlas.len(), looks.changed), (a, a, 2, false));
+        let (revived, _hold) = get(&mut looks, &vectors, key(0, 12));
+        assert_eq!((again, revived, looks.atlas.len(), &looks.changed), (a, a, 2, &Changed::Nothing));
         // A fill's alpha fades the drawn image, so it draws the same look.
-        let faded = look_key(SymbolId(0), 12.0, &Style { fill: [1.0, 0.0, 0.0, 0.3], ..Style::default() });
-        assert_eq!(faded, key(0, 12.0));
+        let faded = look_key(SymbolId(0), [12, 12], &Style { fill: [1.0, 0.0, 0.0, 0.3], ..Style::default() });
+        assert_eq!(faded, key(0, 12));
         // A symbol not held draws nothing, under an id of its own.
-        let (none, _hold_none) = looks.get(&vectors, key(7, 12.0));
+        let (none, _hold_none) = get(&mut looks, &vectors, key(7, 12));
         assert_eq!((none, image(&looks, none)), (2, None));
+        assert_eq!(looks.error(none), Some("symbol 7 is not in the symbols last set"));
+    }
+
+    #[test]
+    fn sizes_that_round_to_one_box_draw_one_look() {
+        let (vectors, mut looks) = (vectors(), Looks::default());
+        let square = &vectors[&SymbolId(0)];
+        let red = Style { fill: [1.0, 0.0, 0.0, 1.0], ..Style::default() };
+        let mut ask = |size: f32| {
+            let boxed = look_box(square, size, true).unwrap();
+            looks.get(&vectors, look_key(SymbolId(0), boxed, &red), size, true)
+        };
+        let (a, _hold_a) = ask(12.0);
+        let (b, _hold_b) = ask(12.3);
+        let (c, _hold_c) = ask(11.6);
+        let (d, _hold_d) = ask(12.6);
+        assert_eq!((a, b, c, d), (0, 0, 0, 1));
+        assert_eq!(image(&looks, a).unwrap().0.width, 12);
+        assert_eq!(image(&looks, d).unwrap().0.width, 13);
+        // The look shared is the image every one of its sizes draws.
+        for size in [12.0, 12.3, 11.6] {
+            let drawn = square.rasterize(size, 1.0, [1.0, 0.0, 0.0, 1.0], [0.0; 4]).unwrap();
+            let held = looks.atlas.get(looks.looks[a].as_ref().unwrap().image.clone().unwrap()).unwrap();
+            assert_eq!(held.pixels(), drawn.pixels());
+        }
+    }
+
+    #[test]
+    fn large_markers_are_drawn_a_step_up_and_patterns_at_their_box() {
+        let wide = vector("M0 0 H20 V10 H0 Z", [20.0, 10.0]);
+        // Up to 64 pixels, a marker is drawn at its own box.
+        assert_eq!(look_box(&wide, 12.3, true), Ok([12, 6]));
+        assert_eq!(look_box(&wide, 64.4, true), Ok([64, 32]));
+        // Past it, at the next of 16 steps an octave: 100 is between
+        // 64 x 2^(10/16), 98.7, and 64 x 2^(11/16), 103.3.
+        assert_eq!(look_box(&wide, 64.6, true), Ok([67, 33]));
+        assert_eq!(look_box(&wide, 100.0, true), Ok([103, 52]));
+        assert_eq!(look_box(&wide, 103.0, true), Ok([103, 52]));
+        assert_eq!(look_box(&wide, 128.0, true), Ok([128, 64]));
+        // Never scaled down by more than a step.
+        for size in (65..2048).map(|s| s as f32 + 0.5) {
+            let [w, _] = look_box(&wide, size, true).unwrap();
+            assert!(w as f32 >= size - 0.5 && (w as f32) < size * 1.045 + 0.5, "{size} {w}");
+        }
+        // Its own box where the step up is past the atlas, and an error
+        // where that is.
+        assert_eq!(look_box(&wide, 2048.4, true), Ok([2048, 1024]));
+        assert!(look_box(&wide, 2049.0, true).unwrap_err().contains("can't fit an atlas"));
+        // A pattern repeats its look a texel a pixel: always its own box.
+        assert_eq!(look_box(&wide, 100.0, false), Ok([100, 50]));
+        // MARKER_VS scales the looks past the same length.
+        assert_eq!(LOOK_EXACT_PX, 64.0);
+        assert!(MARKER_VS.contains("bool exact = kind == 2 && max(rect.z, rect.w) <= 64.0;"));
+    }
+
+    #[test]
+    fn looks_added_in_place_upload_alone_and_a_repack_uploads_all() {
+        let (vectors, mut looks) = (vectors(), Looks::default());
+        let (a, _hold_a) = get(&mut looks, &vectors, key(0, 12));
+        let (b, _hold_b) = get(&mut looks, &vectors, key(1, 12));
+        assert_eq!(looks.changed, Changed::Added(vec![a, b]));
+        // A look with no image is added too, for its row of the table.
+        let (none, _hold_none) = get(&mut looks, &vectors, key(7, 12));
+        assert_eq!(looks.changed, Changed::Added(vec![a, b, none]));
+        // Too large for the 64-pixel atlas: packed again, larger.
+        looks.changed = Changed::Nothing;
+        let side = looks.atlas.atlas_side();
+        let (big, _hold_big) = get(&mut looks, &vectors, key(0, 60));
+        assert!(looks.atlas.atlas_side() > side);
+        assert_eq!(looks.changed, Changed::All);
+        assert_eq!(image(&looks, big).unwrap().0.width, 60);
+        // A tidy that drops looks makes the atlas again.
+        looks.changed = Changed::Nothing;
+        for side in 13..18 {
+            get(&mut looks, &vectors, key(0, side));
+        }
+        looks.tidy();
+        assert_eq!(looks.changed, Changed::All);
+    }
+
+    #[test]
+    fn a_look_that_cant_fit_names_its_class() {
+        let (vectors, mut looks) = (vectors(), Looks::default());
+        let square = SymbolId(0);
+        let mut palette = Palette::new();
+        let fill = [1.0, 0.0, 0.0, 1.0];
+        palette.set(1, Style { fill, point_size: 12.0, marker: Some(crate::Marker::new(square)), ..Style::default() });
+        palette.set(3, Style { fill, point_size: 5000.0, marker: Some(crate::Marker::new(square)), ..Style::default() });
+        palette.set(4, Style { fill, pattern: Some(crate::Pattern::new(square, 3000.0)), ..Style::default() });
+        // A box the atlas takes, but not with its padding.
+        palette.set(5, Style { fill, point_size: 2048.0, marker: Some(crate::Marker::new(square)), ..Style::default() });
+        let (rows, _held, undrawn) = looks.palette(&vectors, &palette);
+        assert_eq!(undrawn.iter().map(|u| u.0).collect::<Vec<_>>(), vec![3, 4, 5]);
+        assert!(undrawn[0].1.starts_with("marker: a vector symbol drawn at 5000 x 5000 pixels can't fit"), "{undrawn:?}");
+        assert!(undrawn[1].1.starts_with("pattern: a vector symbol drawn at 3000 x 3000 pixels"), "{undrawn:?}");
+        assert!(undrawn[2].1.starts_with("marker: a symbol of 2048 x 2048 pixels can't fit"), "{undrawn:?}");
+        // The drawn class keeps its look; the others draw nothing.
+        assert!(rows[1][0] > 0.0 && image(&looks, rows[1][0] as usize - 1).is_some());
+        assert_eq!((rows[3], rows[4][1]), ([0.0; 4], 0.0));
+        assert_eq!(image(&looks, rows[5][0] as usize - 1), None);
     }
 
     #[test]
     fn looks_no_palette_holds_go_once_they_are_most() {
         let (vectors, mut looks) = (vectors(), Looks::default());
-        let (kept, hold) = looks.get(&vectors, key(0, 12.0));
+        let (kept, hold) = get(&mut looks, &vectors, key(0, 12));
         let drawn = image(&looks, kept).unwrap().1;
-        for size in [13.0, 14.0, 15.0] {
-            looks.get(&vectors, key(0, size));
+        for side in [13, 14, 15] {
+            get(&mut looks, &vectors, key(0, side));
         }
         // One held of four: the other three go, and their ids come back.
         looks.tidy();
         assert_eq!((looks.looks.len(), looks.atlas.len(), looks.keys.len()), (1, 1, 1));
         assert_eq!(image(&looks, kept).unwrap().1, drawn);
-        let (next, _hold_next) = looks.get(&vectors, key(1, 20.0));
+        let (next, _hold_next) = get(&mut looks, &vectors, key(1, 20));
         assert_eq!(next, 1);
         // Half unheld is not most.
-        looks.get(&vectors, key(1, 21.0));
+        get(&mut looks, &vectors, key(1, 21));
         looks.tidy();
         assert_eq!(looks.looks.iter().flatten().count(), 3);
         drop(hold);
@@ -2306,18 +2581,18 @@ mod tests {
     #[test]
     fn setting_symbols_draws_again_the_looks_whose_symbol_changed() {
         let (old, mut looks) = (vectors(), Looks::default());
-        let (square, _hold_square) = looks.get(&old, key(0, 12.0));
-        let (triangle, _hold_triangle) = looks.get(&old, key(1, 12.0));
-        let (later, _hold_later) = looks.get(&old, key(2, 12.0));
+        let (square, _hold_square) = get(&mut looks, &old, key(0, 12));
+        let (triangle, _hold_triangle) = get(&mut looks, &old, key(1, 12));
+        let (later, _hold_later) = get(&mut looks, &old, key(2, 12));
         let before = image(&looks, triangle).unwrap().1;
         // The square's symbol unchanged, the triangle's a narrower one, a
         // symbol under the third's id at last.
         let mut new = old.clone();
         new.insert(SymbolId(1), vector("M0 10 L5 0 L10 10 Z", [10.0, 20.0]));
         new.insert(SymbolId(2), vector("M0 0 H10 V10 H0 Z", [10.0, 10.0]));
-        looks.changed = false;
+        looks.changed = Changed::Nothing;
         looks.resymbol(&old, &new);
-        assert!(looks.changed);
+        assert_eq!(looks.changed, Changed::All);
         assert_eq!(image(&looks, square).unwrap().0.width, 12);
         let (rect, after) = image(&looks, triangle).unwrap();
         assert_eq!((rect.width, rect.height), (6, 12));
@@ -2328,7 +2603,7 @@ mod tests {
         gone.remove(&SymbolId(0));
         looks.resymbol(&new, &gone);
         assert_eq!(image(&looks, square), None);
-        assert_eq!(looks.get(&gone, key(0, 12.0)).0, square);
+        assert_eq!(get(&mut looks, &gone, key(0, 12)).0, square);
     }
 
     #[test]

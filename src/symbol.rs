@@ -149,12 +149,21 @@ impl Symbol {
     /// image larger than [`ATLAS_MAX`], or a part past [`vector::MAX_VERTICES`]
     /// at that size.
     pub fn rasterize(&self, size: f32, scale: f32, fill: [f32; 4], line: [f32; 4]) -> Result<Symbol, String> {
+        if self.vector().is_none() {
+            return Err("only a vector symbol is rasterized: a pixel symbol is pixels already".into());
+        }
+        self.rasterize_box(self.drawn_size(size, scale)?, scale, fill, line)
+    }
+
+    /// A vector symbol drawn into an image of `width` x `height` pixels, as
+    /// [`Symbol::rasterize`] draws it into the box [`Symbol::drawn_size`]
+    /// gives, so a caller that keeps the box draws the same image from it.
+    pub(crate) fn rasterize_box(&self, [width, height]: [u32; 2], scale: f32, fill: [f32; 4], line: [f32; 4]) -> Result<Symbol, String> {
         let Body::Vector(vector) = &self.body else {
             return Err("only a vector symbol is rasterized: a pixel symbol is pixels already".into());
         };
-        let [pw, ph] = self.drawn_size(size, scale)?;
-        let pixels = coverage::rasterize(vector, pw, ph, fill, line)?;
-        Ok(Symbol { body: Body::Pixels { width: pw, height: ph, pixels }, scale, anchor: self.anchor, kind: Kind::Colour, markup: None })
+        let pixels = coverage::rasterize(vector, width, height, fill, line)?;
+        Ok(Symbol { body: Body::Pixels { width, height, pixels }, scale, anchor: self.anchor, kind: Kind::Colour, markup: None })
     }
 
     /// The image [`Symbol::rasterize`] draws at `size` and `scale`: its box
@@ -316,6 +325,8 @@ pub struct Symbols {
     side: u32,
     atlas: Vec<u8>,
     shelves: Vec<Shelf>,
+    /// How many times the atlas was packed again, moving its images.
+    packs: u32,
 }
 
 /// A row of slots of at most `height`, filled left to right.
@@ -328,7 +339,7 @@ struct Shelf {
 
 impl Default for Symbols {
     fn default() -> Symbols {
-        Symbols { entries: BTreeMap::new(), next: 0, side: ATLAS_MIN, atlas: vec![0; (ATLAS_MIN * ATLAS_MIN * 4) as usize], shelves: Vec::new() }
+        Symbols { entries: BTreeMap::new(), next: 0, side: ATLAS_MIN, atlas: vec![0; (ATLAS_MIN * ATLAS_MIN * 4) as usize], shelves: Vec::new(), packs: 0 }
     }
 }
 
@@ -378,6 +389,7 @@ impl Symbols {
                 };
                 self.side = side;
                 self.shelves = shelves;
+                self.packs += 1;
                 self.atlas = vec![0; (side * side * 4) as usize];
                 for (id, entry) in self.entries.iter_mut() {
                     if let Some(&rect) = rects.get(id) {
@@ -428,6 +440,14 @@ impl Symbols {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// How many times an add packed the atlas again, moving the images
+    /// already in it. Between two counts alike, adds only placed images
+    /// where the atlas was blank. The GPU backend's looks read it.
+    #[cfg_attr(not(feature = "gl"), allow(dead_code))]
+    pub(crate) fn packs(&self) -> u32 {
+        self.packs
     }
 
     /// The atlas's side in pixels: a power of two from 64 to [`ATLAS_MAX`].

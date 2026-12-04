@@ -560,9 +560,15 @@ pub const VECTOR_TURN: f32 = 30.0;
 /// The vector check's palette: class `1 + row * 7 + column` draws row `row`
 /// of the check at column `column`'s size, its fill's alpha `alpha`.
 pub fn vector_palette(icons: &Icons, alpha: f32) -> Palette {
+    vector_palette_at(icons, alpha, 1.0)
+}
+
+/// [`vector_palette`] with every size `scale` times as large, as a zoom
+/// curve sizes them.
+pub fn vector_palette_at(icons: &Icons, alpha: f32, scale: f32) -> Palette {
     let mut p = Palette::new();
     for (row, rotation) in [0.0, VECTOR_TURN, 0.0, VECTOR_TURN, 0.0, VECTOR_TURN].into_iter().enumerate() {
-        for (column, size) in VECTOR_SIZES.into_iter().enumerate() {
+        for (column, size) in VECTOR_SIZES.map(|s| s * scale).into_iter().enumerate() {
             let mut style = match row / 2 {
                 0 => marker(icons.pin_vector, size, Align::Screen, rotation, [0.13, 0.4, 0.85, 1.0]),
                 1 => marker(icons.star, size, Align::Screen, rotation, STAR),
