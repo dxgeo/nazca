@@ -3,12 +3,13 @@
 
 * Handoff
 Written 2026-11-29, as 0.3.0 merged into =main=; brought up to 0.4.1
-2026-12-02. What is open lives in [[file:plans/todo.org][plans/todo.org]], and why each piece is
+2026-12-02, and again 2026-12-03 as 0.4.1 gained looks keyed by box. What is open lives in [[file:plans/todo.org][plans/todo.org]], and why each piece is
 shaped the way it is lives in [[file:plans/custom-symbols.org][plans/custom-symbols.org]], the plan the
 =custom-symbols= branch built for 0.3.0, and [[file:plans/zoom-hold.org][plans/zoom-hold.org]] for 0.4.1.
 
 ** WHERE IT STANDS
-- *0.4.1* (from =cc53bc7=, 2026-12-02, not tagged or pushed): a zoom hold.
+- *0.4.1* (from =cc53bc7=, 2026-12-02, finished 2026-12-03 and tagged
+  =v0.4.1=, not pushed): a zoom hold.
   =Renderer::set_hold(Option<Hold>)= draws patterns and dashes as at the
   scale a zoom gesture started at, so they zoom with the map instead of
   strobing, blended out by the hold's weight when the gesture ends. Each
@@ -18,7 +19,19 @@ shaped the way it is lives in [[file:plans/custom-symbols.org][plans/custom-symb
   embedding map (plans/zoom-hold.org § CHECKS). And =svg::vector_svg=,
   public: a vector symbol's element in a class's colours, as the SVG
   writer puts it in =<defs>=, for an embedder writing SVG of its own; the
-  writer calls it, its output byte for byte as before.
+  writer calls it, its output byte for byte as before. And, 2026-12-03,
+  vector markers' looks keyed by box (plans/custom-symbols.org § OPEN
+  QUESTIONS 7, /Looks by box and in steps/): a look is keyed by the
+  whole-pixel box it is drawn into, not the size asked, so a =point_size=
+  on a zoom curve draws a new look only as it passes a whole pixel; a
+  marker past 64 pixels is drawn at the next of 16 sizes an octave and
+  scaled down by =MARKER_VS=, by at most 4.4%, so it is no longer
+  pixel-exact; looks added where the atlas was blank upload alone, with
+  the table; and =GpuPalette::undrawn= names the classes whose look can't
+  be drawn. 256 classes on a zoom curve, seconds a frame before, zoom at
+  a p90 of 17.4 to 17.6 ms in Chrome's WebGL2 in an embedding map. Views
+  of markers up to 64 pixels are byte for byte as before (§ CHECKS there,
+  /Looks by box/).
 - *0.4.0* (=37fc986=, tagged =v0.4.0= and pushed, 2026-12-02):
   =Vector::facets= returns a =Facet= for each bend that would show (its
   part, the vertex and the gap in pixels) in place of the parts' indices,
@@ -173,10 +186,12 @@ the runs and numbers.
     docs and the README.
 
 ** NEXT SESSION
-- *Publishing* 0.4.0, then 0.4.1, is the user's to do (said 2026-12-02);
-  neither is on crates.io, and 0.4.1 is neither pushed nor tagged.
-  =cargo publish= warns that the manifest has no =documentation=,
-  =homepage= or =repository=, as 0.2.1's did.
+- *Publishing* 0.4.1 is the user's to do (said 2026-12-03), and 0.4.0 is
+  skipped (user decision, 2026-12-03): crates.io holds 0.3.0, and 0.4.1
+  holds all of 0.4.0. 0.4.1 is tagged but not pushed. =cargo publish
+  --dry-run= packages and builds it (51 files, 305 KiB compressed), and
+  warns that the manifest has no =documentation=, =homepage= or
+  =repository=, as 0.2.1's did.
 - *Dashes fade or switch* when a zoom hold ends, to judge by eye
   (plans/zoom-hold.org § OPEN QUESTIONS 1).
 
@@ -200,7 +215,9 @@ the runs and numbers.
   and exit. =--measure-markers= times the point grid as dots and markers.
   =--markers vector= opens with vector markers, and =--check-vectors
   out.png= runs the vector check, writes its view and exits (W in the
-  browser logs its report). =--check-hold= checks the zoom hold and
+  browser logs its report); since 0.4.1 it also sweeps the sizes through
+  51 restyles against a renderer of its own and checks stars past 64
+  pixels ink their size's share. =--check-hold= checks the zoom hold and
   exits; it has no key in the browser.
 - Browser: =cd spike-web && wasm-pack build --target web --release=, then
   =python3 -m http.server= there and open the page. X runs the dash check

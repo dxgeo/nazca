@@ -262,7 +262,10 @@ markers and patterns, each class's look drawn once into an atlas the
 renderer holds (2026-11-26 and 27); SVG output writes their shapes,
 and =Symbol::vector_from_svg= reads them from SVG (2026-11-27). Through a
 zoom gesture the embedder can hold patterns and dashes at the scale it
-started at, so they zoom with the map (0.4.1, plans/zoom-hold.org).
+started at, so they zoom with the map (0.4.1, plans/zoom-hold.org), and a
+vector marker's look is keyed by its whole-pixel box, past 64 pixels by
+the next of 16 sizes an octave, so a =point_size= on a zoom curve draws
+few looks (0.4.1, plans/custom-symbols.org § OPEN QUESTIONS 7).
 
 /Zoom-dependent values, 2026-10-30:/ a =circle-radius= can follow
 =["interpolate", ["linear"], ["zoom"], 3, 1, 10, 5]=. =style::interpolate(stops,

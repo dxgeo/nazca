@@ -9,3 +9,7 @@ shelved.
 
 - [ ] Dashes fade or switch when a zoom hold ends: to judge by eye in a
   browser ([[file:zoom-hold.org][zoom-hold.org]] § OPEN QUESTIONS 1).
+- [ ] Looks in a fast zoom sweep: a tidy threshold that keeps more uploads
+  in place, and a look that found no room drawn again while held
+  ([[file:custom-symbols.org][custom-symbols.org]] § OPEN QUESTIONS 7,
+  /Looks by box and in steps/).

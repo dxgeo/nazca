@@ -39,7 +39,9 @@ repeat (2026-11-27). SVG output writes them as their shapes, and
 =Symbol::vector_from_svg= reads them from SVG (both 2026-11-27), and the
 README covers them. The user ran the spike in Safari's WebGL2
 (2026-11-29), and every step is released in 0.3.0 (2026-11-29), merged
-into =main= and tagged =v0.3.0=. § STEPS builds one kind of
+into =main= and tagged =v0.3.0=. 0.4.1 keys vector looks by their
+whole-pixel box and draws large markers in steps (2026-12-03, § OPEN
+QUESTIONS 7, /Looks by box and in steps/). § STEPS builds one kind of
 symbol at a time. Markers, dashes and pattern fills are three parts that
 share an atlas and a palette layout, so each can be built once the shared
 step is in.
@@ -557,7 +559,9 @@ It also lets an embedder build symbols from data rather than images.
     only), and draws it as a pixel marker. Its coverage is exact and the
     cheapest to draw, but its slots' colours are baked in, so a restyle
     uploads images, and a =point_size= on a zoom curve rasterizes again as
-    the camera zooms unless sizes are bucketed.
+    the camera zooms unless sizes are bucketed. /Changed 2026-12-03
+    (0.4.1)/: they are, by their whole-pixel box, and past 64 pixels by
+    steps (§ OPEN QUESTIONS 7, /Looks by box and in steps/).
 
 Written as not in the first release: the pixel route draws these symbols
 already (an embedder rasterizes them, or uses =Symbol::from_svg=), and this
@@ -849,6 +853,46 @@ Ruled out:
      fill's, every part alike. So fading a class draws no look. Ruled out:
      the alpha painting the slot alone, which faded a pin's head but not
      its white dot.
+   - /Looks by box and in steps/, decided 2026-12-03 (user decision), in
+     0.4.1. A look was keyed by its exact size, so 256 classes sized by a
+     zoom curve drew 256 looks a frame, each uploading the whole drawn
+     atlas, and a zoom took seconds a frame in an embedding map. At a
+     device pixel ratio of 3 its large sizes alone needed more than the
+     largest atlas, and a look that found no room drew nothing, with no
+     word why. Four changes:
+     - /Keyed by box/: a look's key is its symbol, the whole-pixel box it
+       is drawn into and its colours, since the image depends on nothing
+       else (=Symbol::rasterize_box=, which =rasterize= calls after
+       =drawn_size=). Sizes that round to one box share a look, so a zoom
+       draws a look a pixel of size. A look keeps the size first asked,
+       to draw it again at the box a changed symbol gives.
+     - /Large markers in steps/: up to 64 pixels on its longest side, a
+       marker's look is its own box, exact as before. Past it, the look is
+       drawn at the next of 16 sizes an octave, 64 x 2^(k/16), and
+       =MARKER_VS= scales it down to the marker's size as it does a colour
+       symbol, by at most 4.4%, which linear filtering takes without
+       mipmaps; only the exact looks snap to whole pixels. 64 keeps exact
+       the sizes markers mostly are, where a resampled pixel shows most;
+       16 an octave keeps the scaling small and the large looks few, a
+       few dozen in place of one a pixel. Ruled out: scaling every marker
+       on the GPU from a few sizes, which loses the exact coverage at the
+       common sizes. A pattern stays at its own box: its repeat is its
+       look's whole-pixel box, a texel a pixel, on screen and in SVG, and
+       a repeat, fixed in pixels, doesn't churn.
+     - /Uploaded in place/: =Symbols= counts its repacks, and the looks
+       note whether, since the GPU's copy, they only added images where
+       the atlas was blank. Then only those images and the table upload;
+       a repack, a tidy or =set_symbols= uploads the atlas whole.
+     - /Undrawn named/: =GpuPalette::undrawn= lists the classes whose
+       vector marker or pattern draws nothing, and why (a box past the
+       atlas, a part past its vertex limit, no room left), as of the last
+       =palette= or =update_palette=; the rest of the palette draws.
+     Open: in a fast sweep, where most classes' boxes change every frame,
+     the tidy that drops unheld looks once they are most fires every few
+     frames and uploads the atlas whole (20 of 51 frames uploaded in place
+     in the check's sweep); a later threshold could keep more in place. A
+     look that found no room stays undrawn while a palette holds it, and
+     is drawn again once none does.
 8. *Markup handed in by the embedder.* Decided 2026-11-22 (user decision):
    markup only from =Symbol::from_svg=, so =Symbol= has no public markup
    field, and a symbol without the =symbols= feature is written as a PNG.
@@ -1246,6 +1290,29 @@ Ruled out:
     viewers. Views without vector symbols (plain, colour, mask and markup
     markers, hatch, stipple turned) write byte-identical SVG to the last
     commit's.
+  - /Looks by box/, 2026-12-03 (§ OPEN QUESTIONS 7, /Looks by box and in
+    steps/): unit tests of sizes that round to one box sharing a look and
+    its image, every marker size from 65 to 2,048 drawn within a step, a
+    pattern at its own box, adds in place against a repack and a tidy,
+    and a class too large, a pattern too large and a box with no room
+    named undrawn. =--check-vectors= gains a sweep: the 42 classes from
+    half their sizes to them in 51 restyles, the upright markers, drawn a
+    texel a pixel, exactly as a renderer of its own draws each frame,
+    whose one palette packs its atlas and uploads it whole (turned ones
+    are sampled, their last bit varying by a step with where the atlas
+    holds them). A star of 100, 200 and 240 pixels inks 0.9998, 0.9993
+    and 0.9993 of its size's share of its ink at 64; unscaled, it would
+    ink 6.7%, 7.6% and 4.3% more. Each part fails as it should when broken
+    on purpose: 783 pixels differ with the in-place copy left out, and
+    the 100-pixel star inks 1.0602 drawn unscaled. The check's view, the
+    spike's map with vector markers and with the vector hatch, and its
+    SVG are byte-identical to 0.4.1's before the change; the marker,
+    pattern, hold, dash and state checks pass. In Chrome's WebGL2 at a
+    device pixel ratio of 2, in an embedding map sizing 256 classes of a
+    vector dot by a zoom curve, wheel sweeps from zoom 3.5 to 16 drew at
+    a p50 of 16.7 ms, a p90 of 17.4 to 17.6 and at most 24.8, the
+    symbols' memory steady at 4,129 KB, where before a frame reached 4.5
+    s at zoom 8.
 - *Vector symbols* (step 7): unit tests of the parser against every
   command, absolute and relative, and arcs; a single-path pin from a
   public-domain icon set (a filled outer contour with a hole, cubic curves)

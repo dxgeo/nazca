@@ -265,15 +265,21 @@ let star = symbols.add(Symbol::vector_from_svg(STAR_SVG)?)?;
 -   **Drawn once into pixels.** The GPU backend draws each vector symbol a
     class uses into an atlas of its own, at the class's size and in its
     colours, the first time a palette asks for it: a marker at its
-    `point_size`, a pattern at its `repeat` rounded to whole pixels. It
+    `point_size`, a pattern at its `repeat`, rounded to whole pixels. It
     then draws as cheaply as a pixel marker. A palette that asks again for
-    a size and colours already drawn draws nothing, nor does fading a
-    class, since the fill's alpha fades the whole symbol as it does a
-    colour symbol's. A new size or colour costs tens of microseconds an
-    icon natively, a few times that in a browser. A `point_size` on a zoom curve draws again at each size it
-    passes through, so round it to a few sizes. Upright, a vector marker
-    lands on whole pixels, so it shows exact coverage and moves a pixel at
-    a time.
+    a size that rounds to a box already drawn, in the same colours, draws
+    nothing, nor does fading a class, since the fill's alpha fades the
+    whole symbol as it does a colour symbol's. A new box or colour costs
+    tens of microseconds an icon natively, a few times that in a browser,
+    so a `point_size` on a zoom curve draws a new image only as it passes
+    a whole pixel. A marker up to 64 pixels is drawn at its own box: upright,
+    it lands on whole pixels, so it shows exact coverage and moves a pixel
+    at a time. A larger one is drawn at the next of 16 sizes an octave
+    above it and scaled down to its size, by at most 4.4%, so it is no
+    longer pixel-exact, and a zoom draws a new image a step rather than a
+    pixel. A class whose image can't be drawn (too large for the atlas, or
+    no room left in it) draws nothing, and `GpuPalette::undrawn` names it
+    and why.
 -   **Strokes** have round ends and joins, and a point, or a subpath of no
     length, is a dot the stroke's width across. Path data fills by its
     `fill_rule`, crossing subpaths included; geometry's polygons say
