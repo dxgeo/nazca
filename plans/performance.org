@@ -115,11 +115,17 @@ and can share item 3's batch.
    self.scratch[0])= reuses it. =scratch[1]= is never used, so the field
    can be one vector.
 
-   /Built/, as =line_scratch=. Preparing the 16 local basemap tiles (MVT
-   and MLT, a builder per layer; 223,502 vertices either way), native
-   release, best of 15: 24.9 to 25.9 ms before, 24.7 to 25.6 ms after,
-   about 1%, within the noise. The macOS allocator is fast; under wasm's
-   the saving may be larger, not yet measured.
+   /Built/, as =line_scratch=. Measured on the 16 local basemap tiles (MVT
+   and MLT, z0 to z6, a builder per layer). They hold no lines, only
+   polygons, so their rings were fed in as lines: 225,544 vertices either
+   way. Release builds, before and after run in turn:
+   - native (macOS arm64), best of 60, five pairs: 10.89 to 11.39 ms
+     before, 10.06 to 10.76 ms after, 6 to 10% faster in every pair;
+   - =wasm32-unknown-unknown= in Node 26 (V8), median of 60, eight pairs:
+     13.76 to 15.54 ms before, 13.44 to 14.91 ms after, 2 to 7% faster in
+     every pair, 4% on average.
+   Fed as polygons, the tiles take the same time before and after, as
+   they should: the change touches only lines.
 2. *Distances by =hypot=.* Every distance along a line or ring
    (=line_length=, =end_line=, =end_line_run=, =end_ring=, =split_vertex=,
    and =svg.rs='s chains) is an =f64::hypot=, which on wasm is a library
