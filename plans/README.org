@@ -20,3 +20,7 @@ Design notes, one self-contained plan per file, ordered by dependency.
 - [[file:zoom-hold.org][zoom-hold.org]] -- patterns and dashes held at a
   zoom gesture's starting scale, so they zoom with the map rather than
   strobe (2026-12-02, built in 0.4.1).
+- [[file:performance.org][performance.org]] -- a sweep for speed and
+  simplicity: fewer shader programs and a parallel compile at start-up,
+  less per-tile work each frame, buffers reused while preparing and
+  decoding (2026-12-14, proposed).

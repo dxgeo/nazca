@@ -1,0 +1,176 @@
+#+TITLE: Plan: Performance and Simplification
+#+AUTHOR: Daniel Okuniewicz Jr.
+#+DATE: {{{time(%Y-%m-%d)}}}
+
+* Performance and Simplification
+
+** STATUS -- proposed 2026-12-14, nothing built
+A sweep of =src/= at 0.4.1 (=8494df7=) for work nazca does that it need
+not, and for code that would be simpler done another way. Each item below
+says where, what it costs now, and what would change. None is measured
+yet beyond what § START-UP quotes; § MEASURING says how each would be.
+Items are independent and ordered by expected gain within each section.
+
+** START-UP: SHADER PROGRAMS
+Measured in headless Chrome 158 on ANGLE over Metal (macOS arm64), on a
+first visit with no compiled shaders cached: =Renderer::new= held the main
+thread for about 800 ms, nearly all of it in =getProgramParameter=. With
+Metal's shader cache warm (it outlives a browser profile), under 90 ms.
+
+=Renderer::new= links 14 programs: fill, line and marker four ways each
+(screen, =PICK=, =STATE=, =PICK= with =STATE=), raster and stencil.
+=program()= checks each shader's compile status, then the program's link
+status, then looks up uniforms and sets samplers. Each is a point where
+the browser waits for the driver, so the programs compile one after
+another.
+
+1. *State as a uniform, not a define.* =STATE= changes only the vertex
+   shaders (=STATE_VS= prepended, =has_state= tested); =fill_state= links
+   the same =FILL_FS= as =fill=, and likewise for line and marker. So the
+   three heaviest fragment shaders are each compiled and linked twice, and
+   ANGLE builds each program as a library of its own. With the test
+   behind a uniform (=u_state_mask == 0u= for none), 14 programs become 8:
+   fill, line and marker, each screen and pick, plus raster and stencil.
+   The vertex shader carries one branch on a uniform, the same for every
+   vertex of a draw. Catch: a draw with no state still has a =usampler2D=
+   on unit 1, where a raster draw leaves its =RGBA8= colormap bound, and
+   WebGL refuses a draw whose sampler meets a texture of the wrong kind.
+   A 1 x 1 =R8UI= texture bound there for such draws answers it. Internal;
+   no API change. Also simpler: =Mode= loses a case of programs, and
+   =Renderer= four fields.
+2. *Compile each distinct source once.* The vertex shader is compiled
+   afresh for every program, even where the sources differ only by a
+   =#define PICK= it never reads. Compiling each distinct shader once and
+   attaching it to every program that uses it saves translation, though
+   probably not the link, which is the larger part. Small.
+3. *Compile in parallel* where the browser offers
+   =KHR_parallel_shader_compile=: compile every shader, link every program,
+   and only then ask, once =COMPLETION_STATUS_KHR= says a program is done,
+   for its status, its logs and its uniforms. Nazca has no frame loop, so
+   the embedder polls:
+   - =Renderer::compile(gl) -> Result<Compiling, String>=
+   - =Compiling::ready(&self, gl) -> bool=, true at once without the
+     extension, asking only about programs not yet done
+   - =Compiling::finish(self, gl) -> Result<Renderer, String>=, waiting if
+     called early
+   =Renderer::new= stays, as =compile= then =finish=. =glow= 0.18's
+   =get_program_completion_status= panics without the extension, so it is
+   asked only when =supported_extensions()= holds it. ANGLE links in worker
+   threads under the extension, so the wall time should fall too, not just
+   stop blocking. Additive.
+4. *Simpler line and fill shaders*, if § MEASURING shows them dominant.
+   =LINE_FS= calls =distance_to_dash= twice (unheld and held), each a loop
+   of up to 16 holding a loop of 3 over neighbouring periods. The inner
+   loop has a closed form, exact since a dash is shorter than its period:
+   the gap to the dash at =lo= is =max(abs(w) - l / 2, 0)= for =w=
+   =u - lo - l / 2= wrapped into a half-period either side of 0. One pass
+   could serve both starts. =FILL_FS= likewise inlines =sample_repeat=
+   twice.
+
+Not proposed: compiling a program on its first draw. It moves the wait
+into a frame, or into the first click for the pick programs, unless that
+too goes through item 3; after item 1 the three pick programs are small
+and can share item 3's batch.
+
+** EACH FRAME
+1. *Pattern phases are uploaded for every tile.* =draw_mesh= recomputes
+   =pattern_phases= and writes the whole 4 KB =Phases= block, through a
+   fresh =f32_bytes= vector, on every tile's draw when the palette has a
+   pattern. The phases depend on the palette, the camera and the hold, not
+   on the tile. Keeping the last bytes written and skipping an equal write
+   costs a 4 KB comparison instead of an allocation and an upload per
+   tile; a buffer write between the draws of a frame can also make the
+   driver copy or wait.
+2. *Uniforms are looked up by name each draw.* =Program::u= hashes a
+   =&str= through a =HashMap= with the standard (SipHash) hasher, about
+   25 times a tile. An array indexed by a small enum of uniform names, or
+   a struct of =Option<UniformLocation>= per program, makes the lookup an
+   index and a misspelt name a compile error.
+3. *The tile cache touches a tile once per tile that needs it.*
+   =TileCache::plan= calls =touch= for each ancestor that stands in, once
+   for each of its missing descendants, and =touch= moves the entry in the
+   =order= map each time. Skipping an entry already touched this frame
+   (=entry.frame == self.frame=) leaves one move per tile a frame; the
+   order among this frame's tiles, which no eviction this frame reads,
+   is all that changes. =contains_key= then =touch= also hashes each key
+   twice.
+
+** PREPARING A TILE
+1. *A line's buffer is allocated afresh for every line.* =begin_line=
+   takes =self.scratch[0].split_off(0)=, which leaves the old buffer in
+   =scratch[0]= and returns a new vector holding a copy of the last line's
+   points (checked with a test program on stable Rust). The new line then
+   grows by reallocation, and =end_line= keeps it, dropping the old
+   buffer. So the scratch buffer is never reused, and a tile of a
+   thousand lines allocates for each one. =std::mem::take(&mut
+   self.scratch[0])= reuses it. =scratch[1]= is never used, so the field
+   can be one vector.
+2. *Distances by =hypot=.* Every distance along a line or ring
+   (=line_length=, =end_line=, =end_line_run=, =end_ring=, =split_vertex=,
+   and =svg.rs='s chains) is an =f64::hypot=, which on wasm is a library
+   call guarding against overflow that grid coordinates can't reach.
+   =(dx * dx + dy * dy).sqrt()= is one instruction. All the sites change
+   together, so =line_length= and the builder still agree to the bit at a
+   seam; values may move in their last bits, which the tests will show.
+
+** DECODING
+1. *MLT streams go through =u64= and back.* =words= widens every stream to
+   =Vec<u64>=. The vertex stream, the largest, then becomes a =Vec<i32>=
+   and then a =Vec<[i32; 2]>=: three vectors and three passes. The length
+   streams become =Vec<u64>= and then =Vec<u32>= (=to32= in
+   =decode_geometry=). A 32-bit path for the streams that aren't wide,
+   decoding the vertex stream straight to pairs, removes most of it, and
+   most of the conversions with it.
+2. *MVT's =Feature::read= allocates per feature.* Its line, ring and
+   mapped buffers are new on each call, and a caller reads every feature
+   of a tile. A reader that keeps them between features (a =Scratch= the
+   caller holds, passed to a =read_with=, say) avoids that. Additive; small
+   next to preparing the tile.
+
+** WRITING SVG
+1. *A string per coordinate.* =num= formats each coordinate into a new
+   =String= before it is written into the path, two a vertex. A =push_num=
+   writing into the path's own buffer and trimming the zeros there does
+   the same without them. Layouts only.
+
+** RASTERS
+1. *An =ImageBitmap= upload.* An embedder that decodes a PNG with
+   =createImageBitmap= has to draw it to a canvas and read it back to hand
+   =upload_raster= its bytes, on the main thread. A wasm-only
+   =Renderer::upload_raster_bitmap(gl, mesh, &ImageBitmap) -> GpuRaster=,
+   behind the same =cfg= as =Context::from_webgl2=, would pass the bitmap
+   to =texImage2D= directly: kind 0, linear, its bytes counted as =w * h *
+   4= plus the mesh. Needs =web-sys='s =ImageBitmap= feature. =glow='s
+   =tex_image_2d_with_image_bitmap= unwraps the browser's result, so a
+   closed bitmap would panic; keeping the =WebGl2RenderingContext= in
+   =Context= and calling =web-sys= directly returns an error instead. For
+   an =ImageBitmap=, the =UNPACK_= flip, premultiply and colour-space
+   settings are ignored; the options it was created with decide. Additive.
+
+** LOOKED AT, NOTHING PROPOSED
+- =earcut.rs= keeps its nodes, queue and z-order scratch in the =Earcut=
+  between polygons already. Its sorts are stable, as earcut's merge sort
+  is; making them unstable could change triangles on ties.
+- =share_borders= already uses a fast hasher and a counting sort.
+- The tile selector sorts the twenty or so tiles of a view.
+- MVT's =twice_area= multiplies in =i128=, which wasm32 does in software;
+  it is one product per vertex, small next to the rest of preparing.
+
+** MEASURING
+- *Start-up.* The blocking order of 0.4.1 gives each program's link time:
+  time each =program()= call in a patched build, cold. To make a run
+  cold, Metal's cache for the browser must go; on macOS it is thought to
+  lie under =$(getconf DARWIN_USER_CACHE_DIR)=, in a =com.apple.metal=
+  folder under the browser's bundle id (not confirmed). Time the first
+  frame too: Metal builds pipeline states at a program's first draw.
+- *Each frame.* A browser profile of a pan over a patterned layer, before
+  and after § EACH FRAME 1.
+- *Preparing and decoding.* =tests/prepare_counties.rs= and
+  =tests/vector_tiles.rs= run real data; timed in release, before and
+  after each item, natively and under wasm.
+
+** ORDER
+§ PREPARING A TILE 1 and § EACH FRAME 1 first: small, internal, and clear
+wins. Then § START-UP 1 and 3, which matter most on a first visit, with
+the measurements of § MEASURING. The rest as measurements justify them.
+Everything here is internal or additive, so it fits a 0.4.x patch.
