@@ -804,8 +804,12 @@ pub struct Renderer {
     looks: RefCell<Looks>,
     drawn: RefCell<GpuLooks>,
     /// The uniform buffer of each class's places in its repeat
-    /// (`Phases` in `FILL_FS`), written for each draw with patterns.
+    /// (`Phases` in `FILL_FS`), written for a draw with patterns when they
+    /// differ from what it holds: the places depend on the palette, the
+    /// camera and the hold, not the tile, so a frame's tiles share them.
     phases: glow::Buffer,
+    /// What `phases` holds; NaN until first written, so equal to nothing.
+    phases_written: RefCell<Box<[f32; 4 * CLASSES]>>,
     hold: Option<Hold>,
 }
 
@@ -1433,6 +1437,7 @@ impl Renderer {
             drawn: RefCell::new(GpuLooks::new(gl, &Looks::default())?),
             // SAFETY: creates a buffer of its own, sized below.
             phases: unsafe { gl.create_buffer()? },
+            phases_written: RefCell::new(Box::new([f32::NAN; 4 * CLASSES])),
             hold: None,
         };
         let square: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
@@ -1884,8 +1889,12 @@ impl Renderer {
                         gl.uniform_2_f32(fill.u("u_turn"), c as f32, s as f32);
                         gl.uniform_2_f32(fill.u("u_hold"), hold[0], hold[1]);
                         let phases = self.pattern_phases(palette, camera, held.map(|(units_per_px, _)| units_per_px));
-                        gl.bind_buffer(glow::UNIFORM_BUFFER, Some(self.phases));
-                        gl.buffer_sub_data_u8_slice(glow::UNIFORM_BUFFER, 0, &f32_bytes(&phases));
+                        let mut written = self.phases_written.borrow_mut();
+                        if **written != phases {
+                            gl.bind_buffer(glow::UNIFORM_BUFFER, Some(self.phases));
+                            gl.buffer_sub_data_u8_slice(glow::UNIFORM_BUFFER, 0, &f32_bytes(&phases));
+                            **written = phases;
+                        }
                     }
                 }
             }

@@ -189,7 +189,8 @@ pub struct MeshBuilder {
     line: Option<Vec<[f64; 2]>>,
     line_start: f64,
     line_dists: Vec<f64>,
-    scratch: [Vec<[f64; 2]>; 2],
+    // The last line's buffer, kept for the next.
+    line_scratch: Vec<[f64; 2]>,
     ring_scratch: [Vec<[f64; 3]>; 2],
     earcut: Earcut,
     tris: Vec<u32>,
@@ -228,7 +229,7 @@ impl MeshBuilder {
             line: None,
             line_start: 0.0,
             line_dists: Vec::new(),
-            scratch: [Vec::new(), Vec::new()],
+            line_scratch: Vec::new(),
             ring_scratch: [Vec::new(), Vec::new()],
             earcut: Earcut::new(),
             tris: Vec::new(),
@@ -690,7 +691,7 @@ impl Sink for MeshBuilder {
     }
 
     fn begin_line(&mut self) {
-        let mut line = self.scratch[0].split_off(0);
+        let mut line = std::mem::take(&mut self.line_scratch);
         line.clear();
         self.line = Some(line);
     }
@@ -708,7 +709,7 @@ impl Sink for MeshBuilder {
             }
             self.end_line_run(&line, &dists);
             self.line_dists = dists;
-            self.scratch[0] = line;
+            self.line_scratch = line;
         }
         self.line_start = 0.0;
     }

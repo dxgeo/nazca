@@ -4,12 +4,15 @@
 
 * Performance and Simplification
 
-** STATUS -- proposed 2026-12-14, nothing built
+** STATUS -- proposed 2026-12-14; two items built the same day
 A sweep of =src/= at 0.4.1 (=8494df7=) for work nazca does that it need
 not, and for code that would be simpler done another way. Each item below
-says where, what it costs now, and what would change. None is measured
-yet beyond what § START-UP quotes; § MEASURING says how each would be.
-Items are independent and ordered by expected gain within each section.
+says where, what it costs now, and what would change. § MEASURING says
+how each is measured. Items are independent and ordered by expected gain
+within each section.
+
+Built on the =performance= branch: § EACH FRAME 1 and § PREPARING A TILE
+1, each with what was checked. The rest are proposed.
 
 ** START-UP: SHADER PROGRAMS
 Measured in headless Chrome 158 on ANGLE over Metal (macOS arm64), on a
@@ -81,6 +84,12 @@ and can share item 3's batch.
    costs a 4 KB comparison instead of an allocation and an upload per
    tile; a buffer write between the draws of a frame can also make the
    driver copy or wait.
+
+   /Built./ =Renderer= keeps the last phases written (NaN until the first
+   write, so that one always happens) and writes the buffer only when they
+   differ. The spike's =--check-patterns= and =--check-hold= pass natively
+   with output identical to 0.4.1's, pixel counts included. The time saved
+   in a browser is not yet measured.
 2. *Uniforms are looked up by name each draw.* =Program::u= hashes a
    =&str= through a =HashMap= with the standard (SipHash) hasher, about
    25 times a tile. An array indexed by a small enum of uniform names, or
@@ -105,6 +114,12 @@ and can share item 3's batch.
    thousand lines allocates for each one. =std::mem::take(&mut
    self.scratch[0])= reuses it. =scratch[1]= is never used, so the field
    can be one vector.
+
+   /Built/, as =line_scratch=. Preparing the 16 local basemap tiles (MVT
+   and MLT, a builder per layer; 223,502 vertices either way), native
+   release, best of 15: 24.9 to 25.9 ms before, 24.7 to 25.6 ms after,
+   about 1%, within the noise. The macOS allocator is fast; under wasm's
+   the saving may be larger, not yet measured.
 2. *Distances by =hypot=.* Every distance along a line or ring
    (=line_length=, =end_line=, =end_line_run=, =end_ring=, =split_vertex=,
    and =svg.rs='s chains) is an =f64::hypot=, which on wasm is a library
