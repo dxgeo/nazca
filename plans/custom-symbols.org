@@ -93,6 +93,8 @@ Measured against =src/= at 0.2.1:
   only inside the tile plus that guard band.
 - *Programs come in pairs under defines.* Each draw program is compiled
   four ways (screen, =STATE=, =PICK=, =PICK= with =STATE=) from one source.
+  (Two ways since 0.4.2, the state test a uniform: plans/performance.org
+  § START-UP 1.)
 - *SVG writes one =<path>= per class for fills and one for lines* in each
   layer, so tile splits leave no seams. Points are =<circle>=s. Styles are
   CSS classes. Nothing clips one tile's output to its own area.

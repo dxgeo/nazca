@@ -3,13 +3,49 @@
 
 * Handoff
 Written 2026-11-29, as 0.3.0 merged into =main=; brought up to 0.4.1
-2026-12-02, and again 2026-12-03 as 0.4.1 gained looks keyed by box. What is open lives in [[file:plans/todo.org][plans/todo.org]], and why each piece is
+2026-12-02, and again 2026-12-03 as 0.4.1 gained looks keyed by box; and
+to 0.4.2 2026-12-14, on the =performance= branch. What is open lives in [[file:plans/todo.org][plans/todo.org]], and why each piece is
 shaped the way it is lives in [[file:plans/custom-symbols.org][plans/custom-symbols.org]], the plan the
-=custom-symbols= branch built for 0.3.0, and [[file:plans/zoom-hold.org][plans/zoom-hold.org]] for 0.4.1.
+=custom-symbols= branch built for 0.3.0, [[file:plans/zoom-hold.org][plans/zoom-hold.org]] for 0.4.1, and
+[[file:plans/performance.org][plans/performance.org]] for 0.4.2.
 
 ** WHERE IT STANDS
-- *0.4.1* (from =cc53bc7=, 2026-12-02, finished 2026-12-03 and tagged
-  =v0.4.1=, not pushed): a zoom hold.
+- *0.4.2* (the =performance= branch, 2026-12-14, not merged, tagged or
+  pushed; checked out as a worktree at =../../nazca-performance=, outside
+  =geocore=, whose workspace won't build a checkout it doesn't list): a
+  sweep for speed and simplicity, plans/performance.org, six items built.
+  - /Eight shader programs where there were 14/: the state test is a
+    uniform, =u_state_test=, in the one program, and a draw through no
+    state binds a one-texel =R8UI= texture on the state sampler's unit,
+    where WebGL would refuse a raster's colormap. Every shader is compiled
+    and every program linked before any is asked about, and a draw
+    program's screen and pick programs share their vertex shader.
+  - /=Renderer::compile=/: returns a =Compiling= to poll with =ready= once
+    a frame, off the calling thread where =KHR_parallel_shader_compile= is
+    offered, then =finish=; =free= drops it. =Renderer::new= is the two at
+    once. =spike-web= starts that way. Cold in headless Chrome 158 on
+    Metal, =Renderer::new= takes 225 to 359 ms where 0.4.1's took 563 to
+    762, and polled the main thread waits 2 to 8 ms; about one cold run in
+    four, in every build, has one stall of 650 to 850 ms (§ START-UP
+    there).
+  - /=Renderer::upload_raster_bitmap=/, in a browser: an RGBA raster's
+    texture filled from an =ImageBitmap= by the browser itself. =Context=
+    keeps the =WebGl2RenderingContext= so its error is an =Err=; a closed
+    bitmap is refused. Seven PNGs upload to their exact pixels in Chrome,
+    and a 256 x 256 tile takes 0.04 ms of the main thread where a canvas
+    and =getImageData= took 0.6 to 0.9, and lost translucent pixels'
+    colour (§ RASTERS there).
+  - /Pattern phases/ written once a frame where the patterns' uniform
+    buffer was written for every tile: 0.3 ms off a frame of 32 tiles in
+    Chrome. /A line's scratch buffer/ reused, where =split_off(0)= gave
+    every line a new one: 4% quicker preparing lines in wasm, 6 to 10%
+    natively.
+  Natively every spike check reports as 0.4.1's and the screenshots are
+  byte-identical; in Chrome's WebGL2 the state, pattern and dash checks
+  pass with no WebGL warning. The version is 0.4.2 in =Cargo.toml=, the
+  lockfiles and the README.
+- *0.4.1* (from =cc53bc7=, 2026-12-02, finished 2026-12-03, published to
+  crates.io; the tag =v0.4.1= is not pushed): a zoom hold.
   =Renderer::set_hold(Option<Hold>)= draws patterns and dashes as at the
   scale a zoom gesture started at, so they zoom with the map instead of
   strobing, blended out by the hold's weight when the gesture ends. Each
@@ -186,12 +222,14 @@ the runs and numbers.
     docs and the README.
 
 ** NEXT SESSION
-- *Publishing* 0.4.1 is the user's to do (said 2026-12-03), and 0.4.0 is
-  skipped (user decision, 2026-12-03): crates.io holds 0.3.0, and 0.4.1
-  holds all of 0.4.0. 0.4.1 is tagged but not pushed. =cargo publish
-  --dry-run= packages and builds it (51 files, 305 KiB compressed), and
-  warns that the manifest has no =documentation=, =homepage= or
-  =repository=, as 0.2.1's did.
+- *0.4.2*: merging =performance= into =main=, tagging =v0.4.2= and
+  publishing are the user's to do. crates.io holds 0.4.1 (0.4.0 was
+  skipped, user decision 2026-12-03); the tag =v0.4.1= is local only.
+  =geocore='s workspace lockfile names nazca 0.4.1 and catches up when
+  =main= builds at 0.4.2.
+- *The parallel compile in Safari and Firefox*: whether each offers the
+  extension, and the cold start there; Chrome is the only browser
+  measured.
 - *Dashes fade or switch* when a zoom hold ends, to judge by eye
   (plans/zoom-hold.org § OPEN QUESTIONS 1).
 
@@ -201,7 +239,8 @@ the runs and numbers.
   others do, would check a categorical band exact per class, a
   continuous one along its ramp with =nodata= and NaN clear, opacity,
   an RGBA band, a raster split over two tiles against it whole, a warped
-  mesh, and a pan.
+  mesh, and a pan; and in a browser an =ImageBitmap='s texture against
+  its PNG's pixels, as plans/performance.org § RASTERS's harness did.
 - *Darker dots at a translucent line's vertices.* Each segment's round end
   overlaps the next one's, so the line blends twice there. This is a known
   limit, in plans/rendering.org § BACKENDS, from before this branch and
@@ -220,9 +259,16 @@ the runs and numbers.
   pixels ink their size's share. =--check-hold= checks the zoom hold and
   exits; it has no key in the browser.
 - Browser: =cd spike-web && wasm-pack build --target web --release=, then
-  =python3 -m http.server= there and open the page. X runs the dash check
-  and T the pattern check, each logging its report to the console; B
-  times markers against dots.
+  =python3 -m http.server= there and open the page. It shows "compiling
+  shaders…" until =Compiling::ready=. X runs the dash check and T the
+  pattern check, each logging its report to the console; B times markers
+  against dots.
+- Cold starts (plans/performance.org § START-UP): headless Chrome with a
+  fresh profile, after clearing Metal's caches for Chrome's GPU helper,
+  =$(getconf DARWIN_USER_CACHE_DIR)com.google.Chrome.helper/= its
+  =com.apple.metal=, =com.apple.metalfe= and =com.apple.gpuarchiver=,
+  which the everyday Chrome shares; it compiles again what it needs. The
+  timing pages and the bitmap harness were kept out of the repo.
 - Tests: =cargo test --all-features=.
 - The icon count (§ CHECKS, /Vector symbols, from data and SVG/): fetch
   the nine sets with =npm pack= (names and versions there), list

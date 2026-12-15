@@ -4,15 +4,16 @@
 
 * Performance and Simplification
 
-** STATUS -- proposed 2026-12-14; six items built the same day
+** STATUS -- proposed 2026-12-14; six items built the same day, in 0.4.2
 A sweep of =src/= at 0.4.1 (=8494df7=) for work nazca does that it need
 not, and for code that would be simpler done another way. Each item below
 says where, what it costs now, and what would change. § MEASURING says
 how each is measured. Items are independent and ordered by expected gain
 within each section.
 
-Built on the =performance= branch: § START-UP 1 to 3, § EACH FRAME 1,
-§ PREPARING A TILE 1 and § RASTERS 1, each with what was checked. § START-UP 4 is left, as
+Built on the =performance= branch for 0.4.2: § START-UP 1 to 3, § EACH
+FRAME 1, § PREPARING A TILE 1 and § RASTERS 1, each with what was
+checked. § START-UP 4 is left, as
 its measurements say. The rest are proposed.
 
 ** START-UP: SHADER PROGRAMS
@@ -295,4 +296,5 @@ and can share item 3's batch.
 § PREPARING A TILE 1 and § EACH FRAME 1 first: small, internal, and clear
 wins. Then § START-UP 1 and 3, which matter most on a first visit, with
 the measurements of § MEASURING. The rest as measurements justify them.
-Everything here is internal or additive, so it fits a 0.4.x patch.
+Everything here is internal or additive, so it fits a 0.4.x patch; the
+six built are 0.4.2.

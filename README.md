@@ -6,7 +6,7 @@ WebAssembly. Geometry is prepared once into tiles, then either redrawn every
 frame by the GPU backend or written once at print resolution by the SVG
 backend.
 
-Current version: 0.4.1.
+Current version: 0.4.2.
 
 
 ## PHILOSOPHY
@@ -136,6 +136,29 @@ for &tile in &plan.draw {
 }
 ```
 
+`Renderer::new` compiles the shaders and waits for them. In a browser, where
+a first visit can find the driver's shader cache empty, the embedder can
+start them with `Renderer::compile` instead, which asks nothing of the
+driver, and finish once they are done. With `KHR_parallel_shader_compile`,
+which browsers offer, the driver compiles them off the main thread
+meanwhile; elsewhere `ready` is at once true:
+
+```rust
+let mut compiling = Some(Renderer::compile(&gl)?);
+let mut renderer = None;
+
+// Each frame until there is a renderer, showing the map as loading:
+if compiling.as_ref().is_some_and(|c| c.ready(&gl)) {
+    renderer = compiling.take().map(|c| c.finish(&gl)).transpose()?;
+    // ... upload the tiles prepared meanwhile, and draw from now on ...
+}
+```
+
+A raster tile decoded by the browser, as `createImageBitmap(blob,
+{ premultiplyAlpha: "none", colorSpaceConversion: "none" })` decodes it, is
+uploaded from the `ImageBitmap` by `Renderer::upload_raster_bitmap`: the
+browser copies it to the texture, and its pixels never pass through wasm.
+
 The native spike draws the Massachusetts counties in a window, and a click
 picks one and selects it. F shows every other county through a state, M
 and P cycle markers and patterns (`--markers vector` and `--patterns
@@ -146,7 +169,8 @@ an SVG:
     cargo run --features gl,symbols --example spike -- --screenshot out.png
     cargo run --features gl,symbols --example spike -- --filter --svg out.svg
 
-`spike-web/` is the same in a browser:
+`spike-web/` is the same in a browser, starting with `Renderer::compile`
+polled once a frame:
 
     cd spike-web && wasm-pack build --target web --release
     python3 -m http.server   # then open http://localhost:8000/
@@ -325,7 +349,7 @@ for layer in nazca::mlt::layers(&tile_bytes) {
 | WKB | default | Streamed into a `Sink`; any `Sink` adapter takes other sources |
 | MVT | `mvt` | Mapbox Vector Tile, geometry and ids |
 | MLT | `mlt` | MapLibre Tile v1, geometry and ids; passes all 366 conformance fixtures |
-| Rasters | default | R8 categorical, R32F continuous with NaN or nodata, RGBA |
+| Rasters | default | R8 categorical, R32F continuous with NaN or nodata, RGBA; with `gl` in a browser, an `ImageBitmap` |
 | Symbols | default | RGBA images, as markers, dashes' patterns and pattern fills |
 | SVG symbols | `symbols` | Any static SVG but its text, rasterized by `resvg` |
 
@@ -339,16 +363,20 @@ pixels, decimated, clipped to the tile plus a guard band, and triangulated
 with a port of earcut. Neighbouring tiles snap to the same grid, so shared
 borders agree point for point. Point features keep their exact position.
 
-**GPU backend.** Fills are coloured through a palette held as a lookup
-texture, so restyling uploads one small texture. Lines are expanded in the
+**GPU backend.** It has eight shader programs: fills, lines and points, each
+on screen and for picking, and a raster and a stencil one. They compile
+together, and in a browser off the main thread, so a first visit with no
+shaders cached doesn't stop the page. Fills are coloured through a
+palette held as a lookup texture, so restyling uploads one small texture. Lines are expanded in the
 vertex shader, antialiased, with round caps and joins at every zoom. Rasters
 are coloured by a colormap texture, unwarped or stretched over a
 caller-projected control grid. Each pixel belongs to one tile, so tiles that
 overlap never blend twice. Picking draws feature ids into a one-pixel integer
 target; a fill picks wherever it covers, even where its class draws no
 fill. Feature state redraws only the features a small texture of flags
-marks, so a selection or a hover rewrites that texture and no geometry; a
-pick can follow the same flags, so a filtered layer picks only what it shows.
+marks, with the same programs as any draw, so a selection or a hover
+rewrites that texture and no geometry; a pick can follow the same flags, so
+a filtered layer picks only what it shows.
 Markers, dash patterns and pattern fills come from one mipmapped atlas and
 the palette texture, so restyling them uploads no image and no geometry. A
 marker picks where its image is at least half opaque; dashes run on across

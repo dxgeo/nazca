@@ -13,3 +13,12 @@ shelved.
   in place, and a look that found no room drawn again while held
   ([[file:custom-symbols.org][custom-symbols.org]] § OPEN QUESTIONS 7,
   /Looks by box and in steps/).
+- [ ] The parallel shader compile in Safari and Firefox: whether each offers
+  =KHR_parallel_shader_compile=, and the cold start there
+  ([[file:performance.org][performance.org]] § START-UP).
+- [ ] The rest of the performance sweep, each item measured before it is
+  built: uniforms looked up by name, the tile cache's repeated touches,
+  distances by =hypot=, MLT streams through =u64=, MVT's buffers per
+  feature, SVG's string per coordinate, and simpler line and marker
+  shaders ([[file:performance.org][performance.org]] § EACH FRAME,
+  § PREPARING A TILE, § DECODING, § WRITING SVG, § START-UP 4).

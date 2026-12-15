@@ -3,7 +3,7 @@
 //! BACKENDS).
 //!
 //! The embedder makes the GL context and wraps it in a [`Context`]
-//! (`Context::from_webgl2` in a browser, [`Context::from_loader`]
+//! (`Context::from_webgl2` in a browser, `Context::from_loader`
 //! natively), which every call here takes. `glow` is not part of the API.
 //! An embedder with GL calls of its own keeps its own binding over the same
 //! context; no handle passes between the two. Draws set the bindings they
@@ -14,6 +14,13 @@
 //! viewport, blending, the stencil, depth and scissor tests, face culling
 //! and the bound framebuffer.
 //!
+//! - *Shaders*: eight programs, fill, line and marker each on screen and
+//!   for picking, a raster and a stencil one; a draw program's two share
+//!   their vertex shader. [`Renderer::new`] compiles them and waits.
+//!   [`Renderer::compile`] starts them, asking nothing of the driver, so
+//!   nothing waits, and the embedder polls [`Compiling::ready`] once a frame
+//!   before [`Compiling::finish`]; with `KHR_parallel_shader_compile`, as
+//!   browsers offer it, the driver compiles them off the calling thread.
 //! - *Fills* are the mesh's triangles, coloured by a [`Palette`] held as a
 //!   lookup texture, so restyling uploads one small texture. A class with a
 //!   [`crate::Pattern`] samples its symbol instead, repeated from the map's
@@ -87,12 +94,16 @@
 //!   is mipmapped to level 2, which its 4 pixels of padding keep from
 //!   averaging two symbols together ([`crate::symbol`]).
 //! - *Rasters* are drawn over their [`RasterMesh`], the band coloured in the
-//!   shader through a [`Colormap`] texture.
+//!   shader through a [`Colormap`] texture. In a browser an RGBA raster can
+//!   come from an `ImageBitmap` (`Renderer::upload_raster_bitmap`), which
+//!   the browser copies to the texture itself.
 //! - *Picking* draws feature ids instead of colours into a one-pixel integer
 //!   framebuffer and reads it back ([`Picker`]).
 //! - *Feature state* draws a mesh again showing only the features whose
 //!   flags a small texture marks ([`Renderer::draw_state`]), so choosing a
-//!   feature rewrites one texture and touches no geometry. A pick can follow
+//!   feature rewrites one texture and touches no geometry. The test is in
+//!   every draw program's vertex shader, switched by a uniform, so a draw
+//!   with no state passes every feature. A pick can follow
 //!   the same state ([`Picker::draw_state`]), so a layer drawn only through
 //!   a state picks only what it shows.
 //!

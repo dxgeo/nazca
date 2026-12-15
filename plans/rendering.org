@@ -231,6 +231,11 @@ opacity, and claim their pixels by their own mesh. Verified in the spikes
 with a lon/lat distance field warped onto Web Mercator through a 9 x 9 grid:
 its rings come out as circles.
 
+/Since 0.4.2/, in a browser, =Renderer::upload_raster_bitmap= fills an RGBA
+raster's texture from an =ImageBitmap=, copied by the browser itself, so a
+tile the browser decoded never passes through wasm (plans/performance.org
+§ RASTERS).
+
 ** STYLING -- decided 2026-10-29 (user decision)
 - Plain Rust structs plus a per-feature callback that returns a style class.
   No nazca expression language: the embedder's own logic plays that role.
@@ -300,7 +305,8 @@ plans/state-picking.org):/ a pick can follow a feature state as a draw does,
 so a layer drawn only through a state picks only the features it shows, and
 a pick at a hidden one finds what lies beneath it. The pick programs gain a
 state variant of their own, as the screen's do, so a plain pick pays
-nothing.
+nothing. /Since 0.4.2/ the state test is a uniform in the same programs
+(§ FEATURE STATE).
 
 ** FEATURE STATE -- decided 2026-11-09 (user decision), built 2026-11-09
 An embedder needs to draw chosen features differently, a selection or a
@@ -325,6 +331,10 @@ id, so nothing about the geometry should have to change.
   and the line shader already reads a texture there. Stencil claims work as in
   any draw, so a feature split across tiles blends once. The test is a shader
   variant of its own, as picking is, so a normal draw pays nothing.
+  /Changed in 0.4.2/: the test is switched by a uniform in the one
+  program, which costs a draw with no state one branch, the same for every
+  vertex, and halves the programs to compile (plans/performance.org
+  § START-UP 1).
 - *The pass runs over the whole mesh*, however few features are drawn, which
   matters only where a tile's vertex work already limits the frame rate. If
   it does, the draw can be narrowed to the span from the first drawn feature
@@ -482,6 +492,11 @@ plans/custom-symbols.org) and =text= (glyphs; § LABELS).
 - *Points*, since 2026-11-21 (0.3.0): a program of their
   own draws the same dot, or the class's marker, a symbol from the
   renderer's atlas (plans/custom-symbols.org § Markers).
+- *Shaders*, since 0.4.2: eight programs, compiled together and, where the
+  context offers =KHR_parallel_shader_compile=, off the calling thread:
+  =Renderer::compile= starts them and the embedder polls before finishing,
+  so a first visit with nothing cached doesn't stop the page
+  (plans/performance.org § START-UP).
 - *Each pixel belongs to one tile*, by stencil: a tile *claims* its square's
   unclaimed pixels (0 -> 2), draws only there (== 2), then *settles* them
   (-> 1). Tiles drawn finest first keep their area from coarser stand-ins;
