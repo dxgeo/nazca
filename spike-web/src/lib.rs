@@ -10,7 +10,8 @@
 //! to run the dash check and T the pattern check (their reports logged to
 //! the console too), press B to time markers against dots (logged too),
 //! press W to run the vector check (logged too), and press R to cycle the
-//! raster overlay.
+//! raster overlay. It starts as an embedder that won't wait for the shaders
+//! does: [`Renderer::compile`], polled once a frame until ready.
 //!
 //!   wasm-pack build --target web --release
 //!   python3 -m http.server   # then open http://localhost:8000/
@@ -25,7 +26,7 @@ mod tiles;
 
 use data::Overlay;
 use nazca::Camera;
-use nazca::gl::{Context, Renderer};
+use nazca::gl::{Compiling, Context, Renderer};
 use std::cell::RefCell;
 use std::rc::Rc;
 use tiles::{HOVERED, SELECTED, TiledMap};
@@ -91,7 +92,38 @@ pub fn start() -> Result<(), JsValue> {
     let context: WebGl2RenderingContext =
         canvas.get_context_with_context_options("webgl2", &attributes)?.ok_or("WebGL2 unavailable")?.dyn_into()?;
     let gl = Context::from_webgl2(context);
-    let mut renderer = Renderer::new(&gl).map_err(|e| JsValue::from_str(&e))?;
+    // Where the browser can, the shaders compile off this thread: poll once
+    // a frame rather than wait for them here.
+    let compiling = Renderer::compile(&gl).map_err(|e| JsValue::from_str(&e))?;
+    if let Some(stats) = document.get_element_by_id("stats") {
+        stats.set_text_content(Some("compiling shaders…"));
+    }
+    when_ready(gl, compiling, move |gl, renderer| run(window, document, canvas, gl, renderer, dpr))
+}
+
+/// Calls `then` with the renderer once `compiling` is done, polling once a
+/// frame; an error goes to the console and the stats line.
+fn when_ready(gl: Context, compiling: Compiling, then: impl FnOnce(Context, Renderer) -> Result<(), JsValue> + 'static) -> Result<(), JsValue> {
+    if compiling.ready(&gl) {
+        let renderer = compiling.finish(&gl).map_err(|e| JsValue::from_str(&e))?;
+        return then(gl, renderer);
+    }
+    let poll = Closure::once_into_js(move || {
+        if let Err(e) = when_ready(gl, compiling, then) {
+            web_sys::console::error_1(&e);
+            let stats = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("stats"));
+            if let Some(stats) = stats {
+                stats.set_text_content(Some(&format!("error: {}", e.as_string().unwrap_or_default())));
+            }
+        }
+    });
+    web_sys::window().ok_or("no window")?.request_animation_frame(poll.unchecked_ref())?;
+    Ok(())
+}
+
+/// The map, once the renderer is ready: its first frame and its events.
+fn run(window: web_sys::Window, document: web_sys::Document, canvas: HtmlCanvasElement, gl: Context, mut renderer: Renderer, dpr: f64) -> Result<(), JsValue> {
+    let (w, h) = (canvas.width(), canvas.height());
     let version = gl.version();
 
     let map = TiledMap::new(&gl, &mut renderer, 16 << 20, Overlay::None);

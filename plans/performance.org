@@ -4,15 +4,16 @@
 
 * Performance and Simplification
 
-** STATUS -- proposed 2026-12-14; two items built the same day
+** STATUS -- proposed 2026-12-14; five items built the same day
 A sweep of =src/= at 0.4.1 (=8494df7=) for work nazca does that it need
 not, and for code that would be simpler done another way. Each item below
 says where, what it costs now, and what would change. § MEASURING says
 how each is measured. Items are independent and ordered by expected gain
 within each section.
 
-Built on the =performance= branch: § EACH FRAME 1 and § PREPARING A TILE
-1, each with what was checked. The rest are proposed.
+Built on the =performance= branch: § START-UP 1 to 3, § EACH FRAME 1 and
+§ PREPARING A TILE 1, each with what was checked. § START-UP 4 is left, as
+its measurements say. The rest are proposed.
 
 ** START-UP: SHADER PROGRAMS
 Measured in headless Chrome 158 on ANGLE over Metal (macOS arm64), on a
@@ -69,6 +70,60 @@ another.
    =u - lo - l / 2= wrapped into a half-period either side of 0. One pass
    could serve both starts. =FILL_FS= likewise inlines =sample_repeat=
    twice.
+
+*Built* (items 1 to 3). As above but for item 1's uniform: a mask of 0 has
+always meant a state draw that shows nothing, so the test is a uniform of
+its own, =u_state_test=, set on every draw. =spike-web= now starts as an
+embedder that won't wait does: =Renderer::compile=, polled once a frame.
+
+Checked: the unit tests; natively, every spike check (state, markers,
+dashes, patterns, hold, vectors) reports as 0.4.1 does, and screenshots
+through states, a filter, picks, markers, patterns, dashes and a raster
+are byte-identical to 0.4.1's; in Chrome's WebGL2, the spike's state,
+pattern and dash checks pass, with no WebGL warning.
+
+Measured in headless Chrome 158 (ANGLE on Metal, Apple A18 Pro), on
+=spike-web= at 2880 x 1570, each run cold: Metal's caches for Chrome's GPU
+helper cleared (=$(getconf DARWIN_USER_CACHE_DIR)com.google.Chrome.helper/=
+=com.apple.metal=, =com.apple.metalfe=, =com.apple.gpuarchiver=) and a
+fresh profile. About one cold run in four, whatever the build, has one
+stall of 650 to 850 ms, likely Metal rebuilding the cache just cleared;
+0.4.1 showed it in 4 of 22 runs. So each build has two ranges:
+
+| build                                    | usual        | with the stall  |
+|------------------------------------------+--------------+-----------------|
+| 0.4.1: 14 programs, a wait after each     | 563--762 ms  | 1,162--1,298 ms |
+| 8 programs, a wait after each             | 373--505 ms  | 1,118--1,334 ms |
+| 8 programs, one wait (=Renderer::new=)    | 225--359 ms  | 807--1,176 ms   |
+| 8 programs polled: main thread blocked    | 2--8 ms      | 130--310 ms     |
+| 8 programs polled: ready after            | 247--415 ms  | 680--1,022 ms   |
+
+Polled, =compile= takes 1 to 11 ms, each poll under 0.15 ms, and
+=finish= 1.4 to 5.5 ms, but 125 to 310 ms after the stall, when the GPU
+process is still busy. Warm, =Renderer::new= takes about 30 ms.
+
+- *Item 1* cut the serial link time by a third. In 0.4.1 a program whose
+  two shaders were both compiled before (=PICK= with =STATE=) linked in
+  under a millisecond, as Metal's cache is by shader; the cost of the
+  =STATE= variants was their vertex shaders, 58 to 97 ms each.
+- *Item 2*, sharing a draw program's vertex shader between its screen and
+  pick programs: blocking, no difference measured (225 to 270 ms shared,
+  229 to 306 ms not); polled, the programs were ready sooner in 4 pairs of
+  5 (median 274 ms against 304) and =finish= took 1.5 ms against 4. Kept.
+- *Item 3*: with every shader queued before the first question, ANGLE
+  compiles them at once even when the caller waits, which halves
+  =Renderer::new= on its own; polled, the main thread waits for almost
+  none of it.
+- *The first frame* still costs: Metal builds a program's pipeline states
+  at its first draw. Issuing the first frame takes 3 to 8 ms, but the GPU
+  process takes 125 to 195 ms more before it shows, in every build. No
+  wait on the main thread, but a later first paint.
+
+Item 4 is not built. The serial links, one at a time: fill 57 to 72 ms,
+its pick program 4, line 91 to 103, its pick 5 to 6, marker 94 to 110,
+its pick 44 to 49, raster 44 to 73, stencil 20 to 22. Line and marker are
+the largest, but compiled in parallel and off the main thread they now
+only delay the first frame, by roughly their share of 250 to 300 ms.
 
 Not proposed: compiling a program on its first draw. It moves the wait
 into a frame, or into the first click for the pick programs, unless that

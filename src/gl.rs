@@ -120,7 +120,7 @@ use crate::style::{Align, CLASSES, Colormap, DASH_LENGTHS, Palette, Pattern, Sty
 use crate::symbol::{Kind, PADDING, Symbol, SymbolId, Symbols};
 use glow::HasContext;
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 #[cfg(any(not(target_family = "wasm"), target_os = "emscripten"))]
@@ -144,14 +144,18 @@ const SYMBOL_ROW: usize = 256;
 /// The uniform buffer binding `FILL_FS`'s `Phases` block reads from.
 const PHASES_BINDING: u32 = 0;
 
-// Prepended to a vertex shader for a state draw. Ids wrap as `uint`s, so a
-// span may run past the top of the range; any id outside it holds no state.
+// Prepended to the fill, line and marker vertex shaders. A draw through a
+// state sets `u_state_test`; any other clears it, and every feature passes,
+// so one program serves both. Ids wrap as `uint`s, so a span may run past
+// the top of the range; any id outside it holds no state.
 const STATE_VS: &str = r#"
+uniform bool u_state_test;
 uniform highp usampler2D u_state;
 uniform uint u_state_first;
 uniform uint u_state_count;
 uniform uint u_state_mask;
 bool has_state(uint id) {
+    if (!u_state_test) return true;
     uint i = id - u_state_first;
     if (i >= u_state_count) return false;
     return (texelFetch(u_state, ivec2(i & 1023u, i >> 10u), 0).r & u_state_mask) != 0u;
@@ -167,12 +171,10 @@ uniform mat4 u_post;
 flat out int v_class;
 flat out uint v_id;
 void main() {
-#ifdef STATE
     if (!has_state(a_id)) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
-#endif
     gl_Position = u_post * (u_matrix * vec4(a_pos, 0.0, 1.0));
     v_class = int(a_class + 0.5);
     v_id = a_id;
@@ -322,19 +324,13 @@ bool draws_line(int cls) {
     return texelFetch(u_palette, ivec2(cls, 2), 0).x > 0.0 && texelFetch(u_palette, ivec2(cls, 1), 0).a > 0.0;
 }
 void main() {
-#ifdef STATE
     if (!has_state(a_id)) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
-#endif
     // The later copy of a shared border draws it, where it is drawn at all.
     if (a_partner_class >= 0.0) {
-        bool partner = draws_line(int(a_partner_class + 0.5));
-#ifdef STATE
-        partner = partner && has_state(a_partner_id);
-#endif
-        if (partner) {
+        if (draws_line(int(a_partner_class + 0.5)) && has_state(a_partner_id)) {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             return;
         }
@@ -477,12 +473,10 @@ vec2 to_px(vec2 p) {
     return (c.xy / c.w * 0.5 + 0.5) * u_viewport;
 }
 void main() {
-#ifdef STATE
     if (!has_state(a_id)) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
-#endif
     int cls = int(a_class + 0.5);
     float size = texelFetch(u_palette, ivec2(cls, 2), 0).y;
     vec4 marker = texelFetch(u_palette, ivec2(cls, 3), 0);
@@ -783,18 +777,17 @@ impl Context {
 pub struct Renderer {
     fill: Program,
     fill_pick: Program,
-    fill_state: Program,
-    fill_pick_state: Program,
     line: Program,
     line_pick: Program,
-    line_state: Program,
-    line_pick_state: Program,
     marker: Program,
     marker_pick: Program,
-    marker_state: Program,
-    marker_pick_state: Program,
     raster: Program,
     stencil: Program,
+    /// An integer texture of one texel, on `u_state`'s unit for a draw
+    /// through no state: every draw program has the sampler, and WebGL
+    /// refuses a draw whose sampler meets a texture of another kind, as a
+    /// raster's colormap left on that unit would be.
+    no_state: glow::Texture,
     square_vao: glow::VertexArray,
     square_vbo: glow::Buffer,
     float_linear: bool,
@@ -1396,64 +1389,49 @@ impl GpuState {
 }
 
 impl Renderer {
+    /// Compiles the shaders and waits for them: [`Renderer::compile`], then
+    /// [`Compiling::finish`].
     pub fn new(gl: &Context) -> Result<Renderer, String> {
-        let gl = &gl.raw;
-        let embedded = gl.version().is_embedded;
-        let header = if embedded { "#version 300 es\nprecision highp float;\nprecision highp int;\n" } else { "#version 330 core\n" };
-        let pick = format!("{header}#define PICK\n");
-        let state = format!("{header}#define STATE\n");
-        let pick_state = format!("{header}#define PICK\n#define STATE\n");
-        #[rustfmt::skip]
-        let fill_u = ["u_matrix", "u_post", "u_palette", "u_table", "u_atlas", "u_looks", "u_drawn", "u_viewport", "u_turn", "u_hold", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
-        #[rustfmt::skip]
-        let line_u = ["u_matrix", "u_post", "u_viewport", "u_palette", "u_min_half", "u_unit_px", "u_held_unit_px", "u_hold", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
-        #[rustfmt::skip]
-        let marker_u = ["u_matrix", "u_post", "u_viewport", "u_palette", "u_table", "u_looks", "u_atlas", "u_drawn", "u_min_half", "u_layer", "u_state", "u_state_first", "u_state_count", "u_state_mask"];
-        let raster_u = ["u_matrix", "u_post", "u_band", "u_ramp", "u_kind", "u_domain", "u_opacity", "u_has_nodata", "u_nodata"];
-        let renderer = Renderer {
-            fill: program(gl, header, FILL_VS, FILL_FS, &fill_u)?,
-            fill_pick: program(gl, &pick, FILL_VS, FILL_FS, &fill_u)?,
-            fill_state: program(gl, &state, &format!("{STATE_VS}{FILL_VS}"), FILL_FS, &fill_u)?,
-            fill_pick_state: program(gl, &pick_state, &format!("{STATE_VS}{FILL_VS}"), FILL_FS, &fill_u)?,
-            line: program(gl, header, LINE_VS, LINE_FS, &line_u)?,
-            line_pick: program(gl, &pick, LINE_VS, LINE_FS, &line_u)?,
-            line_state: program(gl, &state, &format!("{STATE_VS}{LINE_VS}"), LINE_FS, &line_u)?,
-            line_pick_state: program(gl, &pick_state, &format!("{STATE_VS}{LINE_VS}"), LINE_FS, &line_u)?,
-            marker: program(gl, header, MARKER_VS, MARKER_FS, &marker_u)?,
-            marker_pick: program(gl, &pick, MARKER_VS, MARKER_FS, &marker_u)?,
-            marker_state: program(gl, &state, &format!("{STATE_VS}{MARKER_VS}"), MARKER_FS, &marker_u)?,
-            marker_pick_state: program(gl, &pick_state, &format!("{STATE_VS}{MARKER_VS}"), MARKER_FS, &marker_u)?,
-            raster: program(gl, header, RASTER_VS, RASTER_FS, &raster_u)?,
-            stencil: program(gl, header, STENCIL_VS, STENCIL_FS, &["u_matrix", "u_post", "u_grow"])?,
-            // SAFETY: creates and fills a buffer and array of its own; the
-            // slice outlives the copy.
-            square_vao: unsafe { gl.create_vertex_array()? },
-            square_vbo: unsafe { gl.create_buffer()? },
-            // Desktop GL filters float textures linearly; WebGL2 only with
-            // the extension (which glow enables when it is offered).
-            float_linear: !embedded || gl.supported_extensions().contains("OES_texture_float_linear"),
-            symbols: GpuSymbols::new(gl, &Symbols::new())?,
-            looks: RefCell::new(Looks::default()),
-            drawn: RefCell::new(GpuLooks::new(gl, &Looks::default())?),
-            // SAFETY: creates a buffer of its own, sized below.
-            phases: unsafe { gl.create_buffer()? },
-            phases_written: RefCell::new(Box::new([f32::NAN; 4 * CLASSES])),
-            hold: None,
-        };
-        let square: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
-        // SAFETY: binds the square's own objects and copies from a local.
-        unsafe {
-            gl.bind_vertex_array(Some(renderer.square_vao));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(renderer.square_vbo));
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &f32_bytes(&square), glow::STATIC_DRAW);
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
-            gl.bind_vertex_array(None);
-            gl.bind_buffer(glow::UNIFORM_BUFFER, Some(renderer.phases));
-            gl.buffer_data_size(glow::UNIFORM_BUFFER, (16 * CLASSES) as i32, glow::DYNAMIC_DRAW);
-            gl.bind_buffer(glow::UNIFORM_BUFFER, None);
+        Renderer::compile(gl)?.finish(gl)
+    }
+
+    /// Starts compiling the shaders, asking nothing of them, so nothing
+    /// waits for the driver: poll [`Compiling::ready`] once a frame, then
+    /// [`Compiling::finish`]. Where the context offers
+    /// `KHR_parallel_shader_compile`, as browsers' do, the driver compiles
+    /// them meanwhile, off the calling thread; elsewhere `ready` is at once
+    /// true and `finish` waits as [`Renderer::new`] does.
+    pub fn compile(gl: &Context) -> Result<Compiling, String> {
+        let raw = &gl.raw;
+        let header = if raw.version().is_embedded { "#version 300 es\nprecision highp float;\nprecision highp int;\n" } else { "#version 330 core\n" };
+        let pick = "#define PICK\n";
+        let (vertex, fragment) = (glow::VERTEX_SHADER, glow::FRAGMENT_SHADER);
+        let sources = [
+            (vertex, format!("{header}{STATE_VS}{FILL_VS}")),
+            (fragment, format!("{header}{FILL_FS}")),
+            (fragment, format!("{header}{pick}{FILL_FS}")),
+            (vertex, format!("{header}{STATE_VS}{LINE_VS}")),
+            (fragment, format!("{header}{LINE_FS}")),
+            (fragment, format!("{header}{pick}{LINE_FS}")),
+            (vertex, format!("{header}{STATE_VS}{MARKER_VS}")),
+            (fragment, format!("{header}{MARKER_FS}")),
+            (fragment, format!("{header}{pick}{MARKER_FS}")),
+            (vertex, format!("{header}{RASTER_VS}")),
+            (fragment, format!("{header}{RASTER_FS}")),
+            (vertex, format!("{header}{STENCIL_VS}")),
+            (fragment, format!("{header}{STENCIL_FS}")),
+        ];
+        let extensions = raw.supported_extensions();
+        let parallel = ["KHR_parallel_shader_compile", "GL_KHR_parallel_shader_compile", "GL_ARB_parallel_shader_compile"].iter().any(|e| extensions.contains(*e));
+        let mut compiling = Compiling { shaders: Vec::new(), programs: Vec::new(), parallel, done: Cell::new(0) };
+        // SAFETY: creates, compiles and links objects of its own.
+        match unsafe { compiling.start(raw, &sources) } {
+            Ok(()) => Ok(compiling),
+            Err(e) => {
+                compiling.free(gl);
+                Err(e)
+            }
         }
-        Ok(renderer)
     }
 
     /// Uploads `mesh`: one buffer of vertices for the fill triangles' index
@@ -1830,15 +1808,14 @@ impl Renderer {
         };
         let state = mode.state();
         let (fill, line, marker) = match mode {
-            Mode::Screen => (&self.fill, &self.line, &self.marker),
-            Mode::State(_) => (&self.fill_state, &self.line_state, &self.marker_state),
-            Mode::Pick { state: None, .. } => (&self.fill_pick, &self.line_pick, &self.marker_pick),
-            Mode::Pick { state: Some(_), .. } => (&self.fill_pick_state, &self.line_pick_state, &self.marker_pick_state),
+            Mode::Screen | Mode::State(_) => (&self.fill, &self.line, &self.marker),
+            Mode::Pick { .. } => (&self.fill_pick, &self.line_pick, &self.marker_pick),
         };
         let state_uniforms = |gl: &glow::Context, p: &Program| {
-            if let Some(StateTest { first, count, mask, .. }) = state {
-                // SAFETY: sets uniforms of the program the caller bound.
-                unsafe {
+            // SAFETY: sets uniforms of the program the caller bound.
+            unsafe {
+                gl.uniform_1_i32(p.u("u_state_test"), state.is_some() as i32);
+                if let Some(StateTest { first, count, mask, .. }) = state {
                     gl.uniform_1_u32(p.u("u_state_first"), first);
                     gl.uniform_1_u32(p.u("u_state_count"), count);
                     gl.uniform_1_u32(p.u("u_state_mask"), mask);
@@ -1852,10 +1829,8 @@ impl Renderer {
             self.claim(gl, &matrix, &post, grow, square);
             gl.stencil_func(glow::EQUAL, 2, 0xff);
             gl.stencil_op(glow::KEEP, glow::KEEP, glow::KEEP);
-            if let Some(state) = state {
-                gl.active_texture(glow::TEXTURE1);
-                gl.bind_texture(glow::TEXTURE_2D, Some(state.texture));
-            }
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(state.map_or(self.no_state, |s| s.texture)));
             gl.active_texture(glow::TEXTURE2);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.symbols.table));
             gl.active_texture(glow::TEXTURE3);
@@ -2021,10 +1996,10 @@ impl Renderer {
         let gl = &gl.raw;
         // SAFETY: deletes objects this renderer created and alone refers to.
         unsafe {
-            let markers = [self.marker, self.marker_pick, self.marker_state, self.marker_pick_state];
-            for p in [self.fill, self.fill_pick, self.fill_state, self.fill_pick_state, self.line, self.line_pick, self.line_state, self.line_pick_state, self.raster, self.stencil].into_iter().chain(markers) {
+            for p in [self.fill, self.fill_pick, self.line, self.line_pick, self.marker, self.marker_pick, self.raster, self.stencil] {
                 gl.delete_program(p.program);
             }
+            gl.delete_texture(self.no_state);
             self.symbols.free(gl);
             self.drawn.into_inner().free(gl);
             gl.delete_vertex_array(self.square_vao);
@@ -2164,30 +2139,165 @@ impl Picker {
     }
 }
 
-fn program(gl: &glow::Context, header: &str, vs: &str, fs: &str, uniforms: &[&'static str]) -> Result<Program, String> {
-    // SAFETY: plain GL object creation, queries and uniforms on handles
-    // created here.
-    unsafe {
-        let program = gl.create_program()?;
-        let mut shaders = Vec::new();
-        for (kind, body) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
-            let shader = gl.create_shader(kind)?;
-            gl.shader_source(shader, &format!("{header}{body}"));
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                return Err(gl.get_shader_info_log(shader));
+/// Each program's vertex and fragment shader, by their place in
+/// `Renderer::compile`'s sources, in the order of `Renderer`'s fields. A
+/// draw program's screen and pick programs share its vertex shader, which
+/// on the parallel path makes the programs ready about a tenth sooner
+/// (`plans/performance.org` § START-UP 2).
+const PROGRAMS: [(usize, usize); 8] = [(0, 1), (0, 2), (3, 4), (3, 5), (6, 7), (6, 8), (9, 10), (11, 12)];
+
+/// A [`Renderer`]'s shaders compiling ([`Renderer::compile`]). Finish it,
+/// or free it if the renderer is no longer wanted.
+pub struct Compiling {
+    shaders: Vec<glow::Shader>,
+    programs: Vec<glow::Program>,
+    parallel: bool,
+    /// How many programs, in order, the driver has said are done.
+    done: Cell<usize>,
+}
+
+impl Compiling {
+    /// Compiles every shader and links every program, asking nothing of
+    /// them: each question would wait for the driver. On an error, what
+    /// was made so far is in `self`, to free.
+    unsafe fn start(&mut self, gl: &glow::Context, sources: &[(u32, String)]) -> Result<(), String> {
+        // SAFETY: plain GL object creation, on objects made here.
+        unsafe {
+            for (kind, source) in sources {
+                let shader = gl.create_shader(*kind)?;
+                self.shaders.push(shader);
+                gl.shader_source(shader, source);
+                gl.compile_shader(shader);
             }
-            gl.attach_shader(program, shader);
-            shaders.push(shader);
+            for (vs, fs) in PROGRAMS {
+                let program = gl.create_program()?;
+                self.programs.push(program);
+                gl.attach_shader(program, self.shaders[vs]);
+                gl.attach_shader(program, self.shaders[fs]);
+                gl.link_program(program);
+            }
         }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            return Err(gl.get_program_info_log(program));
+        Ok(())
+    }
+
+    /// Whether the driver is done with every program, so that
+    /// [`Compiling::finish`] won't wait. Asks only about those not yet done.
+    pub fn ready(&self, gl: &Context) -> bool {
+        if !self.parallel {
+            return true;
         }
-        for shader in shaders {
-            gl.detach_shader(program, shader);
-            gl.delete_shader(shader);
+        let gl = &gl.raw;
+        while let Some(&program) = self.programs.get(self.done.get()) {
+            // SAFETY: a query of the extension `compile` found, on a program
+            // of this compile's own.
+            if !unsafe { gl.get_program_completion_status(program) } {
+                return false;
+            }
+            self.done.set(self.done.get() + 1);
         }
+        true
+    }
+
+    /// The renderer, once its programs are linked, waiting for any not
+    /// yet done; or the first compile or link error.
+    pub fn finish(self, gl: &Context) -> Result<Renderer, String> {
+        let raw = &gl.raw;
+        // SAFETY: status queries on this compile's own objects.
+        let error = unsafe {
+            self.programs.iter().zip(PROGRAMS).find_map(|(&program, (vs, fs))| {
+                if raw.get_program_link_status(program) {
+                    return None;
+                }
+                let failed = [vs, fs].into_iter().find(|&i| !raw.get_shader_compile_status(self.shaders[i]));
+                Some(failed.map_or_else(|| raw.get_program_info_log(program), |i| raw.get_shader_info_log(self.shaders[i])))
+            })
+        };
+        if let Some(e) = error {
+            self.free(gl);
+            return Err(e);
+        }
+        // SAFETY: detaches and deletes this compile's own shaders, which the
+        // linked programs no longer need.
+        unsafe {
+            for (&program, (vs, fs)) in self.programs.iter().zip(PROGRAMS) {
+                raw.detach_shader(program, self.shaders[vs]);
+                raw.detach_shader(program, self.shaders[fs]);
+            }
+            for &shader in &self.shaders {
+                raw.delete_shader(shader);
+            }
+        }
+        #[rustfmt::skip]
+        let fill_u = &["u_matrix", "u_post", "u_palette", "u_table", "u_atlas", "u_looks", "u_drawn", "u_viewport", "u_turn", "u_hold", "u_layer", "u_state_test", "u_state", "u_state_first", "u_state_count", "u_state_mask"][..];
+        #[rustfmt::skip]
+        let line_u = &["u_matrix", "u_post", "u_viewport", "u_palette", "u_min_half", "u_unit_px", "u_held_unit_px", "u_hold", "u_layer", "u_state_test", "u_state", "u_state_first", "u_state_count", "u_state_mask"][..];
+        #[rustfmt::skip]
+        let marker_u = &["u_matrix", "u_post", "u_viewport", "u_palette", "u_table", "u_looks", "u_atlas", "u_drawn", "u_min_half", "u_layer", "u_state_test", "u_state", "u_state_first", "u_state_count", "u_state_mask"][..];
+        let raster_u = &["u_matrix", "u_post", "u_band", "u_ramp", "u_kind", "u_domain", "u_opacity", "u_has_nodata", "u_nodata"][..];
+        let stencil_u = &["u_matrix", "u_post", "u_grow"][..];
+        let uniforms = [fill_u, fill_u, line_u, line_u, marker_u, marker_u, raster_u, stencil_u];
+        let [fill, fill_pick, line, line_pick, marker, marker_pick, raster, stencil] = std::array::from_fn(|i| program(raw, self.programs[i], uniforms[i]));
+        let renderer = Renderer {
+            fill,
+            fill_pick,
+            line,
+            line_pick,
+            marker,
+            marker_pick,
+            raster,
+            stencil,
+            // SAFETY: a texture of its own, filled from a local of one texel.
+            no_state: unsafe { texture(raw, glow::R8UI, 1, 1, glow::RED_INTEGER, glow::UNSIGNED_BYTE, &[0], false)? },
+            // SAFETY: creates and fills a buffer and array of its own; the
+            // slice outlives the copy.
+            square_vao: unsafe { raw.create_vertex_array()? },
+            square_vbo: unsafe { raw.create_buffer()? },
+            // Desktop GL filters float textures linearly; WebGL2 only with
+            // the extension (which glow enables when it is offered).
+            float_linear: !raw.version().is_embedded || raw.supported_extensions().contains("OES_texture_float_linear"),
+            symbols: GpuSymbols::new(raw, &Symbols::new())?,
+            looks: RefCell::new(Looks::default()),
+            drawn: RefCell::new(GpuLooks::new(raw, &Looks::default())?),
+            // SAFETY: creates a buffer of its own, sized below.
+            phases: unsafe { raw.create_buffer()? },
+            phases_written: RefCell::new(Box::new([f32::NAN; 4 * CLASSES])),
+            hold: None,
+        };
+        let square: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+        // SAFETY: binds the square's own objects and copies from a local.
+        unsafe {
+            raw.bind_vertex_array(Some(renderer.square_vao));
+            raw.bind_buffer(glow::ARRAY_BUFFER, Some(renderer.square_vbo));
+            raw.buffer_data_u8_slice(glow::ARRAY_BUFFER, &f32_bytes(&square), glow::STATIC_DRAW);
+            raw.enable_vertex_attrib_array(0);
+            raw.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
+            raw.bind_vertex_array(None);
+            raw.bind_buffer(glow::UNIFORM_BUFFER, Some(renderer.phases));
+            raw.buffer_data_size(glow::UNIFORM_BUFFER, (16 * CLASSES) as i32, glow::DYNAMIC_DRAW);
+            raw.bind_buffer(glow::UNIFORM_BUFFER, None);
+        }
+        Ok(renderer)
+    }
+
+    /// Frees the shaders and programs, compiled or not.
+    pub fn free(self, gl: &Context) {
+        let gl = &gl.raw;
+        // SAFETY: deletes this compile's own objects.
+        unsafe {
+            for program in self.programs {
+                gl.delete_program(program);
+            }
+            for shader in self.shaders {
+                gl.delete_shader(shader);
+            }
+        }
+    }
+}
+
+/// A linked program's uniforms, and its samplers set to their units.
+fn program(gl: &glow::Context, program: glow::Program, uniforms: &[&'static str]) -> Program {
+    // SAFETY: queries and uniforms on a linked program.
+    unsafe {
         // A uniform the compiler optimised away has no location; setting it
         // through `None` is a no-op.
         let uniforms: HashMap<_, _> = uniforms.iter().filter_map(|&n| gl.get_uniform_location(program, n).map(|l| (n, l))).collect();
@@ -2199,7 +2309,7 @@ fn program(gl: &glow::Context, header: &str, vs: &str, fs: &str, uniforms: &[&'s
             gl.uniform_block_binding(program, block, PHASES_BINDING);
         }
         gl.use_program(None);
-        Ok(Program { program, uniforms })
+        Program { program, uniforms }
     }
 }
 
