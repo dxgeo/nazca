@@ -88,8 +88,25 @@ and can share item 3's batch.
    /Built./ =Renderer= keeps the last phases written (NaN until the first
    write, so that one always happens) and writes the buffer only when they
    differ. The spike's =--check-patterns= and =--check-hold= pass natively
-   with output identical to 0.4.1's, pixel counts included. The time saved
-   in a browser is not yet measured.
+   with output identical to 0.4.1's, pixel counts included.
+
+   Measured in headless Chrome 158 (ANGLE on Metal, Apple A18 Pro,
+   cross-origin isolated for the timer's fine resolution), on =spike-web=
+   at 2880 x 1570, about 32 tiles a frame. A harness kept out of the repo
+   panned a circle of 240 frames: a lap to warm the cache, then five timed,
+   no tile prepared in them. Each frame was timed issuing its GL calls, and
+   again with a pixel read back, which waits for the GPU. Before is this
+   branch with only this change reversed. Three pairs, run in turn, two
+   rounds of each pattern a run; medians of 1,200 frames a round:
+   - issuing a frame with a pattern layer (hatch or vector): 0.315 to
+     0.48 ms before in all 12 rounds, 0.175 to 0.185 ms after in 10 of 12;
+   - with the read-back, in the first two pairs: 4.93 to 5.36 ms before,
+     4.60 to 4.94 ms after, about 0.3 ms (6%) less.
+   With no pattern, nothing is written either way, and that control
+   matched between builds. The machine at times fell into a slower mode
+   that showed in the control too (issuing 0.08 ms became 0.4 ms, and the
+   read-back 4 ms became 8 ms); the two rounds after the change that are
+   out of range, and the third pair's read-backs, fell in it.
 2. *Uniforms are looked up by name each draw.* =Program::u= hashes a
    =&str= through a =HashMap= with the standard (SipHash) hasher, about
    25 times a tile. An array indexed by a small enum of uniform names, or
