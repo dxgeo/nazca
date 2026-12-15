@@ -23,4 +23,5 @@ Design notes, one self-contained plan per file, ordered by dependency.
 - [[file:performance.org][performance.org]] -- a sweep for speed and
   simplicity: fewer shader programs and a parallel compile at start-up,
   less per-tile work each frame, buffers reused while preparing and
-  decoding (2026-12-14; five items built).
+  decoding, rasters uploaded from an =ImageBitmap= (2026-12-14; six
+  items built).

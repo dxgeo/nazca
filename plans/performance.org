@@ -4,15 +4,15 @@
 
 * Performance and Simplification
 
-** STATUS -- proposed 2026-12-14; five items built the same day
+** STATUS -- proposed 2026-12-14; six items built the same day
 A sweep of =src/= at 0.4.1 (=8494df7=) for work nazca does that it need
 not, and for code that would be simpler done another way. Each item below
 says where, what it costs now, and what would change. § MEASURING says
 how each is measured. Items are independent and ordered by expected gain
 within each section.
 
-Built on the =performance= branch: § START-UP 1 to 3, § EACH FRAME 1 and
-§ PREPARING A TILE 1, each with what was checked. § START-UP 4 is left, as
+Built on the =performance= branch: § START-UP 1 to 3, § EACH FRAME 1,
+§ PREPARING A TILE 1 and § RASTERS 1, each with what was checked. § START-UP 4 is left, as
 its measurements say. The rest are proposed.
 
 ** START-UP: SHADER PROGRAMS
@@ -239,6 +239,35 @@ and can share item 3's batch.
    =Context= and calling =web-sys= directly returns an error instead. For
    an =ImageBitmap=, the =UNPACK_= flip, premultiply and colour-space
    settings are ignored; the options it was created with decide. Additive.
+
+   /Built/ as above. =upload_raster= and it share the mesh's upload
+   (=raster_mesh=) and the texture's sampling (=sample=). A bitmap of no
+   size, which is what a closed one reports, is an error before WebGL
+   sees it, since WebGL would only warn.
+
+   Checked in headless Chrome 158 with a harness kept out of the repo,
+   which reads each texture back through a framebuffer. Seven PNGs, each
+   with the RGBA it was written with: RGBA 256 x 256 and 255 x 129, RGB,
+   a palette with =tRNS=, grey with alpha, and RGBA with a =gAMA= of 1.0
+   or an =sRGB= chunk, the alphas weighted to 0, 1 to 3, 127 to 129 and
+   254 to 255. Decoded by =createImageBitmap(blob, {premultiplyAlpha:
+   "none", colorSpaceConversion: "none"})=, every texture holds the PNG's
+   pixels exactly. A closed bitmap gives the error. =upload_raster= from
+   the exact bytes holds them exactly too, and natively its continuous and
+   categorical overlays draw byte-identically to 0.4.1's.
+
+   The bitmap drawn to an =OffscreenCanvas= and read back by
+   =getImageData=, as an embedder without this method must, is not exact:
+   a 2D canvas keeps its pixels premultiplied. Against the PNG: opaque
+   pixels exact; alpha 128 to 254 off by at most 1; 16 to 127 by up to 8;
+   1 to 15 by up to 127; alpha 0 loses its colour, which linear filtering
+   draws into the edges of what is shown. So the bitmap path matches the
+   image, not that one.
+
+   Main-thread time for a 256 x 256 tile once decoded, in two rounds of
+   50: 0.61 to 0.90 ms drawn to a canvas, read back and uploaded; 0.036
+   to 0.042 ms by =upload_raster_bitmap= (0.05 to 0.08 ms with the GPU
+   waited on).
 
 ** LOOKED AT, NOTHING PROPOSED
 - =earcut.rs= keeps its nodes, queue and z-order scratch in the =Earcut=

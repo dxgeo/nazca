@@ -726,6 +726,10 @@ impl Mode {
 /// changes nothing it sees. Every call below takes it.
 pub struct Context {
     raw: glow::Context,
+    /// The browser's context itself, for the calls `glow` would unwrap
+    /// rather than return an error from.
+    #[cfg(all(target_family = "wasm", not(target_os = "emscripten")))]
+    web: web_sys::WebGl2RenderingContext,
 }
 
 impl Context {
@@ -733,7 +737,7 @@ impl Context {
     /// is turned on, among them the float filtering continuous rasters use.
     #[cfg(all(target_family = "wasm", not(target_os = "emscripten")))]
     pub fn from_webgl2(context: web_sys::WebGl2RenderingContext) -> Context {
-        Context { raw: glow::Context::from_webgl2_context(context) }
+        Context { raw: glow::Context::from_webgl2_context(context.clone()), web: context }
     }
 
     /// Wraps a native context through its loader, which returns the address
@@ -1549,37 +1553,45 @@ impl Renderer {
             }
             Band::Rgba(v) => (glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE, Cow::Borrowed(v), 0, None, true),
         };
-        let vertices = f32_bytes(&mesh.vertices);
-        let indices = u32_bytes(&mesh.triangles);
-        // SAFETY: as for `upload`; the texture data is exactly `w * h`
-        // pixels of `format`/`ty` (checked by `Raster::new`), read with an
-        // unpack alignment of 1 so rows need no padding.
-        unsafe {
-            let texture = texture(gl, internal, w, h, format, ty, &data, linear)?;
-            let vao = gl.create_vertex_array()?;
-            gl.bind_vertex_array(Some(vao));
-            let vbo = gl.create_buffer()?;
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &vertices, glow::STATIC_DRAW);
-            let ebo = gl.create_buffer()?;
-            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
-            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &indices, glow::STATIC_DRAW);
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 16, 0);
-            gl.enable_vertex_attrib_array(1);
-            gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 16, 8);
-            gl.bind_vertex_array(None);
-            Ok(GpuRaster {
-                frame: mesh.frame,
-                vao,
-                buffers: [vbo, ebo],
-                texture,
-                index_count: mesh.triangles.len() as i32,
-                kind,
-                nodata,
-                bytes: vertices.len() + indices.len() + data.len(),
-            })
+        // SAFETY: the texture data is exactly `w * h` pixels of
+        // `format`/`ty` (checked by `Raster::new`), read with an unpack
+        // alignment of 1 so rows need no padding.
+        let texture = unsafe { texture(gl, internal, w, h, format, ty, &data, linear)? };
+        raster_mesh(gl, mesh, texture, kind, nodata, data.len())
+    }
+
+    /// Uploads an RGBA raster from a browser's `ImageBitmap`, as
+    /// [`Renderer::upload_raster`] uploads a [`Band::Rgba`] band, but with
+    /// the browser copying the bitmap to the texture itself: its pixels
+    /// never pass through wasm, nor through the main thread's memory.
+    ///
+    /// The bitmap's pixels are taken as they are, since WebGL ignores its
+    /// `UNPACK_` settings for a bitmap: create it with `premultiplyAlpha:
+    /// "none"` and `colorSpaceConversion: "none"` for the pixels a decoder
+    /// reading the image's bytes would give. An error if the bitmap is
+    /// closed or the browser refuses it. Browsers only.
+    #[cfg(all(target_family = "wasm", not(target_os = "emscripten")))]
+    pub fn upload_raster_bitmap(&self, gl: &Context, mesh: &RasterMesh, bitmap: &web_sys::ImageBitmap) -> Result<GpuRaster, String> {
+        let (w, h) = (bitmap.width() as usize, bitmap.height() as usize);
+        // A closed bitmap has no size, and WebGL would only warn of it.
+        if w == 0 || h == 0 {
+            return Err("the image bitmap is closed or empty".to_string());
         }
+        let raw = &gl.raw;
+        // SAFETY: a texture of its own, bound on the browser's context that
+        // `raw` wraps, which the bitmap then fills.
+        let texture = unsafe {
+            let texture = raw.create_texture()?;
+            raw.bind_texture(glow::TEXTURE_2D, Some(texture));
+            let filled = gl.web.tex_image_2d_with_u32_and_u32_and_image_bitmap(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, glow::RGBA, glow::UNSIGNED_BYTE, bitmap);
+            if let Err(e) = filled {
+                raw.delete_texture(texture);
+                return Err(format!("the browser refused the image bitmap: {e:?}"));
+            }
+            sample(raw, true);
+            texture
+        };
+        raster_mesh(raw, mesh, texture, 0, None, w * h * 4)
     }
 
     /// Uploads `palette`, drawing any of its classes' looks not drawn yet.
@@ -2313,24 +2325,67 @@ fn program(gl: &glow::Context, program: glow::Program, uniforms: &[&'static str]
     }
 }
 
+/// A raster's mesh uploaded and drawn with `texture`, which holds
+/// `texture_bytes` of a band of `kind`, as `RASTER_FS` takes it.
+fn raster_mesh(gl: &glow::Context, mesh: &RasterMesh, texture: glow::Texture, kind: i32, nodata: Option<f32>, texture_bytes: usize) -> Result<GpuRaster, String> {
+    let vertices = f32_bytes(&mesh.vertices);
+    let indices = u32_bytes(&mesh.triangles);
+    // SAFETY: as for `Renderer::upload`: objects of its own, filled from
+    // locals that outlive the copies, with attribute layouts that match.
+    unsafe {
+        let vao = gl.create_vertex_array()?;
+        gl.bind_vertex_array(Some(vao));
+        let vbo = gl.create_buffer()?;
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &vertices, glow::STATIC_DRAW);
+        let ebo = gl.create_buffer()?;
+        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
+        gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &indices, glow::STATIC_DRAW);
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 16, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 16, 8);
+        gl.bind_vertex_array(None);
+        Ok(GpuRaster {
+            frame: mesh.frame,
+            vao,
+            buffers: [vbo, ebo],
+            texture,
+            index_count: mesh.triangles.len() as i32,
+            kind,
+            nodata,
+            bytes: vertices.len() + indices.len() + texture_bytes,
+        })
+    }
+}
+
 /// A 2D texture of `w` x `h` texels, clamped at its edges.
 ///
 /// # Safety
 /// `data` must hold exactly `w * h` texels of `format` and `ty`.
 #[allow(clippy::too_many_arguments)]
 unsafe fn texture(gl: &glow::Context, internal: u32, w: i32, h: i32, format: u32, ty: u32, data: &[u8], linear: bool) -> Result<glow::Texture, String> {
-    let filter = if linear { glow::LINEAR } else { glow::NEAREST } as i32;
     // SAFETY: a texture of its own, filled per the caller's guarantee.
     unsafe {
         let texture = gl.create_texture()?;
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
         gl.tex_image_2d(glow::TEXTURE_2D, 0, internal as i32, w, h, 0, format, ty, glow::PixelUnpackData::Slice(Some(data)));
+        sample(gl, linear);
+        Ok(texture)
+    }
+}
+
+/// Sets the bound 2D texture's filter, linear or nearest, and clamps it at
+/// its edges.
+fn sample(gl: &glow::Context, linear: bool) {
+    let filter = if linear { glow::LINEAR } else { glow::NEAREST } as i32;
+    // SAFETY: parameters of the texture the caller bound.
+    unsafe {
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, filter);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
-        Ok(texture)
     }
 }
 

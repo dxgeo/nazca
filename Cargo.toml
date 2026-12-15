@@ -40,10 +40,11 @@ resvg = { version = "0.50.0", default-features = false, features = ["raster-imag
 # `resvg`'s own, named for its writer, which `resvg` leaves off.
 usvg = { version = "0.50.0", default-features = false, features = ["writer"], optional = true }
 
-# The browser's WebGL2 context, which `gl::Context::from_webgl2` takes. Already
+# The browser's WebGL2 context, which `gl::Context::from_webgl2` takes, and
+# the `ImageBitmap` `Renderer::upload_raster_bitmap` does. Already
 # in the tree through `glow`; named here so nazca's API need not name `glow`.
 [target.'cfg(all(target_family = "wasm", not(target_os = "emscripten")))'.dependencies]
-web-sys = { version = "0.3.100", optional = true, features = ["WebGl2RenderingContext"] }
+web-sys = { version = "0.3.100", optional = true, features = ["ImageBitmap", "WebGl2RenderingContext"] }
 
 # Reads the MLT conformance fixtures' expected GeoJSON in tests.
 [dev-dependencies]
