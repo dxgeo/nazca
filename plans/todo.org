@@ -18,7 +18,9 @@ shelved.
   ([[file:performance.org][performance.org]] § START-UP).
 - [ ] The rest of the performance sweep, each item measured before it is
   built: uniforms looked up by name, the tile cache's repeated touches,
-  distances by =hypot=, MLT streams through =u64=, MVT's buffers per
-  feature, SVG's string per coordinate, and simpler line and marker
-  shaders ([[file:performance.org][performance.org]] § EACH FRAME,
-  § PREPARING A TILE, § DECODING, § WRITING SVG, § START-UP 4).
+  uniforms and programs set again on every tile, distances by =hypot=,
+  MLT streams through =u64=, MVT's buffers per feature, SVG's string per
+  coordinate, simpler line and fill shaders, and the pipelines built
+  while the first tiles load ([[file:performance.org][performance.org]] § EACH FRAME,
+  § PREPARING A TILE, § DECODING, § WRITING SVG, § START-UP 4 and 5;
+  § ORDER for which first).

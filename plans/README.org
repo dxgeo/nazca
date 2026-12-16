@@ -24,4 +24,4 @@ Design notes, one self-contained plan per file, ordered by dependency.
   simplicity: fewer shader programs and a parallel compile at start-up,
   less per-tile work each frame, buffers reused while preparing and
   decoding, rasters uploaded from an =ImageBitmap= (2026-12-14; six
-  items built, in 0.4.2).
+  items built, in 0.4.2; two more proposed 2026-12-15).

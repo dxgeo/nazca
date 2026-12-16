@@ -4,16 +4,17 @@
 * Handoff
 Written 2026-11-29, as 0.3.0 merged into =main=; brought up to 0.4.1
 2026-12-02, and again 2026-12-03 as 0.4.1 gained looks keyed by box; and
-to 0.4.2 2026-12-14, on the =performance= branch. What is open lives in [[file:plans/todo.org][plans/todo.org]], and why each piece is
+to 0.4.2 2026-12-14, on the =performance= branch, merged 2026-12-15. What is open lives in [[file:plans/todo.org][plans/todo.org]], and why each piece is
 shaped the way it is lives in [[file:plans/custom-symbols.org][plans/custom-symbols.org]], the plan the
 =custom-symbols= branch built for 0.3.0, [[file:plans/zoom-hold.org][plans/zoom-hold.org]] for 0.4.1, and
 [[file:plans/performance.org][plans/performance.org]] for 0.4.2.
 
 ** WHERE IT STANDS
-- *0.4.2* (the =performance= branch, 2026-12-14, not merged, tagged or
-  pushed; checked out as a worktree at =../../nazca-performance=, outside
-  =geocore=, whose workspace won't build a checkout it doesn't list): a
-  sweep for speed and simplicity, plans/performance.org, six items built.
+- *0.4.2* (the =performance= branch, 2026-12-14, merged into =main=,
+  tagged =v0.4.2= and pushed 2026-12-15, not yet published; it was built
+  in a worktree at =../../nazca-performance=, outside =geocore=, whose
+  workspace won't build a checkout it doesn't list): a sweep for speed and
+  simplicity, plans/performance.org, six items built.
   - /Eight shader programs where there were 14/: the state test is a
     uniform, =u_state_test=, in the one program, and a draw through no
     state binds a one-texel =R8UI= texture on the state sampler's unit,
@@ -45,7 +46,7 @@ shaped the way it is lives in [[file:plans/custom-symbols.org][plans/custom-symb
   pass with no WebGL warning. The version is 0.4.2 in =Cargo.toml=, the
   lockfiles and the README.
 - *0.4.1* (from =cc53bc7=, 2026-12-02, finished 2026-12-03, published to
-  crates.io; the tag =v0.4.1= is not pushed): a zoom hold.
+  crates.io; the tag =v0.4.1= pushed 2026-12-15): a zoom hold.
   =Renderer::set_hold(Option<Hold>)= draws patterns and dashes as at the
   scale a zoom gesture started at, so they zoom with the map instead of
   strobing, blended out by the hold's weight when the gesture ends. Each
@@ -222,11 +223,14 @@ the runs and numbers.
     docs and the README.
 
 ** NEXT SESSION
-- *0.4.2*: merging =performance= into =main=, tagging =v0.4.2= and
-  publishing are the user's to do. crates.io holds 0.4.1 (0.4.0 was
-  skipped, user decision 2026-12-03); the tag =v0.4.1= is local only.
-  =geocore='s workspace lockfile names nazca 0.4.1 and catches up when
-  =main= builds at 0.4.2.
+- *0.4.2*: publishing is the user's to do; =main= and the tag =v0.4.2=
+  are pushed. crates.io holds 0.4.1 (0.4.0 was skipped, user decision
+  2026-12-03). =geocore='s workspace lockfile names nazca 0.4.1 and
+  catches up when =main= builds at 0.4.2. The =performance= branch and
+  its worktree can go.
+- *The rest of the performance sweep*: plans/performance.org § ORDER,
+  starting with simpler line and fill shaders and the pipelines built
+  while the first tiles load, both timed cold.
 - *The parallel compile in Safari and Firefox*: whether each offers the
   extension, and the cold start there; Chrome is the only browser
   measured.
